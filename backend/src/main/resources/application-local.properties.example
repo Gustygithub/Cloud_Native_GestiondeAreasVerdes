@@ -1,0 +1,11 @@
+# Copiar este archivo a "application-local.properties" (ya está en .gitignore) para
+# probar localmente contra una base de datos real en vez del H2 en memoria por defecto.
+# Se activa agregando -Dspring.profiles.include=local-db al correr la app, o
+# simplemente sobrescribiendo estas propiedades si usas el perfil "prod" en tu máquina.
+
+spring.datasource.url=jdbc:postgresql://localhost:5432/pedidos360
+spring.datasource.username=postgres
+spring.datasource.password=CHANGE_ME
+
+AZURE_TENANT_ID=CHANGE_ME
+AZURE_API_CLIENT_ID=CHANGE_ME

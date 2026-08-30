@@ -1,0 +1,15 @@
+<section class="home">
+  <h1>Pedidos360</h1>
+
+  @if (!auth.isLoggedIn()) {
+    <p>Iniciá sesión con tu cuenta corporativa (Azure AD) para gestionar pedidos.</p>
+    <button (click)="login()">Iniciar sesión</button>
+  } @else {
+    <p>Hola, <strong>{{ auth.displayName }}</strong></p>
+    <p class="roles">Roles: {{ auth.roles.join(', ') || 'sin roles asignados' }}</p>
+    <div class="acciones">
+      <a routerLink="/pedidos">Ir a Pedidos</a>
+      <button (click)="logout()">Cerrar sesión</button>
+    </div>
+  }
+</section>

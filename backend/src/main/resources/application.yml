@@ -1,0 +1,65 @@
+spring:
+  application:
+    name: pedidos360-backend
+  profiles:
+    active: ${APP_PROFILE:local}
+
+security:
+  jwt:
+    # Sin default a propósito: "common" (el endpoint multi-tenant) NO sirve como
+    # issuer de un Resource Server -> Azure AD devuelve un issuer "plantilla"
+    # ("{tenantid}" literal) que nunca matchea, y el filterChain falla al bootear.
+    # SecurityConfig valida explícitamente que esto venga seteado, con un mensaje
+    # de error claro, en vez de dejar que reviente con un error de red confuso.
+    azure-tenant-id: ${AZURE_TENANT_ID:}
+    # Client ID (Application ID) de la App Registration de la API en Azure AD.
+    audience: ${AZURE_API_CLIENT_ID:CHANGE_ME}
+
+server:
+  port: ${SERVER_PORT:8080}
+
+logging:
+  level:
+    org.springframework.security: INFO
+
+---
+# Perfil "local": H2 en memoria, no requiere RDS ni credenciales reales.
+# Se activa por defecto. Sobrescribe valores sensibles en application-local.properties (gitignored).
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    url: jdbc:h2:mem:pedidos360;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    # data.sql inserta datos de prueba; debe correr después de que Hibernate cree las tablas.
+    defer-datasource-initialization: true
+  h2:
+    console:
+      enabled: true
+
+---
+# Perfil "prod": Postgres en RDS. Todas las credenciales vienen de variables de entorno
+# (ver README de despliegue en AWS Academy Learner Lab), nunca hardcodeadas.
+spring:
+  config:
+    activate:
+      on-profile: prod
+  datasource:
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
