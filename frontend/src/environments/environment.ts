@@ -12,6 +12,6 @@ export const environment = {
     postLogoutRedirectUri: 'http://localhost:4200',
     // Scope expuesto por la API (App Registration del backend). Formato:
     // api://<api-client-id>/<scope-name>
-    apiScope: 'api://CHANGE_ME-api-client-id/Pedidos.ReadWrite'
+    apiScope: 'api://CHANGE_ME-api-client-id/AreasVerdes.ReadWrite'
   }
 };

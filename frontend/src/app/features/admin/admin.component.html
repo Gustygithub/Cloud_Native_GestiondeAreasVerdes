@@ -1,0 +1,131 @@
+<section class="admin">
+  <h1>Panel Admin</h1>
+
+  @if (error) {
+    <p class="error">{{ error }}</p>
+  }
+
+  <div class="columnas">
+    <div class="columna">
+      <h2>Áreas verdes</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Nombre</th>
+            <th>Ubicación</th>
+            <th>Tipo</th>
+            <th>Estado</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (area of areasVerdes; track area.id) {
+            <tr>
+              <td>{{ area.nombre }}</td>
+              <td>{{ area.ubicacion }}</td>
+              <td>{{ area.tipo }}</td>
+              <td>{{ area.estado }}</td>
+            </tr>
+          } @empty {
+            <tr><td colspan="4">No hay áreas verdes todavía.</td></tr>
+          }
+        </tbody>
+      </table>
+
+      <form class="form-area" (ngSubmit)="crearAreaVerde()">
+        <h3>Nueva área verde</h3>
+        <label>
+          Nombre
+          <input name="nombre" [(ngModel)]="nuevaAreaNombre" required />
+        </label>
+        <label>
+          Ubicación
+          <input name="ubicacion" [(ngModel)]="nuevaAreaUbicacion" required />
+        </label>
+        <label>
+          Tipo
+          <select name="tipo" [(ngModel)]="nuevaAreaTipo" required>
+            @for (tipo of tipos; track tipo) {
+              <option [value]="tipo">{{ tipo }}</option>
+            }
+          </select>
+        </label>
+        <button type="submit">Crear área verde</button>
+      </form>
+    </div>
+
+    <div class="columna">
+      <h2>Programar mantenimiento</h2>
+      <p class="ayuda">Elegí un área y los reportes pendientes que ese mantenimiento va a resolver.</p>
+
+      <form class="form-mantenimiento" (ngSubmit)="programarMantenimiento()">
+        <label>
+          Área verde
+          <select name="area" [(ngModel)]="mantenimientoAreaId" required>
+            <option [ngValue]="null">Seleccioná un área</option>
+            @for (area of areasVerdes; track area.id) {
+              <option [ngValue]="area.id">{{ area.nombre }} ({{ area.estado }})</option>
+            }
+          </select>
+        </label>
+        <label>
+          Fecha programada
+          <input type="date" name="fecha" [(ngModel)]="mantenimientoFecha" required />
+        </label>
+        <label>
+          Responsable (opcional)
+          <input name="responsable" [(ngModel)]="mantenimientoResponsable" />
+        </label>
+
+        <fieldset>
+          <legend>Reportes pendientes</legend>
+          @for (reporte of reportesPendientes; track reporte.id) {
+            <label class="checkbox">
+              <input
+                type="checkbox"
+                [checked]="reportesSeleccionados.has(reporte.id)"
+                (change)="toggleReporteSeleccionado(reporte.id)"
+              />
+              #{{ reporte.id }} — {{ reporte.areaVerdeNombre }}: {{ reporte.descripcion }}
+            </label>
+          } @empty {
+            <p>No hay reportes pendientes sin mantenimiento asignado.</p>
+          }
+        </fieldset>
+
+        <button type="submit">Programar mantenimiento</button>
+      </form>
+    </div>
+  </div>
+
+  <h2>Mantenimientos</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Área verde</th>
+        <th>Fecha</th>
+        <th>Estado</th>
+        <th>Responsable</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (mantenimiento of mantenimientos; track mantenimiento.id) {
+        <tr>
+          <td>{{ mantenimiento.id }}</td>
+          <td>{{ mantenimiento.areaVerdeNombre }}</td>
+          <td>{{ mantenimiento.fechaProgramada }}</td>
+          <td>{{ mantenimiento.estado }}</td>
+          <td>{{ mantenimiento.responsable || '—' }}</td>
+          <td>
+            @if (mantenimiento.estado !== 'COMPLETADO') {
+              <button (click)="completarMantenimiento(mantenimiento)">Marcar completado</button>
+            }
+          </td>
+        </tr>
+      } @empty {
+        <tr><td colspan="6">No hay mantenimientos programados.</td></tr>
+      }
+    </tbody>
+  </table>
+</section>

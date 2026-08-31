@@ -1,0 +1,84 @@
+<section class="reportes">
+  <h1>{{ esAdmin ? 'Todos los reportes' : 'Mis reportes' }}</h1>
+
+  @if (error) {
+    <p class="error">{{ error }}</p>
+  }
+
+  @if (cargando) {
+    <p>Cargando...</p>
+  } @else {
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Área verde</th>
+          <th>Categoría</th>
+          <th>Descripción</th>
+          <th>Estado</th>
+          @if (esAdmin) {
+            <th>Ciudadano</th>
+            <th></th>
+          }
+        </tr>
+      </thead>
+      <tbody>
+        @for (reporte of reportes; track reporte.id) {
+          <tr>
+            <td>{{ reporte.id }}</td>
+            <td>{{ reporte.areaVerdeNombre }}</td>
+            <td>{{ reporte.categoria }}</td>
+            <td>{{ reporte.descripcion }}</td>
+            <td>{{ reporte.estado }}</td>
+            @if (esAdmin) {
+              <td>{{ reporte.ciudadanoNombre }}</td>
+              <td>
+                <select [ngModel]="reporte.estado" (ngModelChange)="cambiarEstado(reporte, $event)">
+                  @for (estado of estados; track estado) {
+                    <option [value]="estado">{{ estado }}</option>
+                  }
+                </select>
+              </td>
+            }
+          </tr>
+        } @empty {
+          <tr>
+            <td colspan="7">No hay reportes todavía.</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  }
+
+  @if (puedeCrear) {
+    <form class="nuevo-reporte" (ngSubmit)="crearReporte()">
+      <h2>Reportar un problema</h2>
+
+      <label>
+        Área verde
+        <select name="areaVerde" [(ngModel)]="nuevaAreaVerdeId" required>
+          <option [ngValue]="null">Seleccioná una plaza o parque</option>
+          @for (area of areasVerdes; track area.id) {
+            <option [ngValue]="area.id">{{ area.nombre }} ({{ area.ubicacion }})</option>
+          }
+        </select>
+      </label>
+
+      <label>
+        Categoría
+        <select name="categoria" [(ngModel)]="nuevaCategoria" required>
+          @for (categoria of categorias; track categoria) {
+            <option [value]="categoria">{{ categoria }}</option>
+          }
+        </select>
+      </label>
+
+      <label>
+        Descripción
+        <textarea name="descripcion" [(ngModel)]="nuevaDescripcion" rows="3" required></textarea>
+      </label>
+
+      <button type="submit">Enviar reporte</button>
+    </form>
+  }
+</section>

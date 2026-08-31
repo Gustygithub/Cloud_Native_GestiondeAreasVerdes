@@ -1,7 +1,8 @@
 package com.pedidos360.controller;
 
-import com.pedidos360.service.PedidoNotFoundException;
-import com.pedidos360.service.StockInsuficienteException;
+import com.pedidos360.service.AreaEnMantenimientoException;
+import com.pedidos360.service.MantenimientoNotFoundException;
+import com.pedidos360.service.ReporteNotFoundException;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,13 +17,13 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    @ExceptionHandler({EntityNotFoundException.class, PedidoNotFoundException.class})
+    @ExceptionHandler({EntityNotFoundException.class, ReporteNotFoundException.class, MantenimientoNotFoundException.class})
     public ResponseEntity<Map<String, Object>> notFound(RuntimeException ex) {
         return errorResponse(HttpStatus.NOT_FOUND, ex.getMessage());
     }
 
-    @ExceptionHandler(StockInsuficienteException.class)
-    public ResponseEntity<Map<String, Object>> conflicto(StockInsuficienteException ex) {
+    @ExceptionHandler(AreaEnMantenimientoException.class)
+    public ResponseEntity<Map<String, Object>> conflicto(AreaEnMantenimientoException ex) {
         return errorResponse(HttpStatus.CONFLICT, ex.getMessage());
     }
 

@@ -10,6 +10,6 @@ export const environment = {
     tenantId: 'CHANGE_ME-tenant-id',
     redirectUri: 'https://CHANGE_ME.example.com',
     postLogoutRedirectUri: 'https://CHANGE_ME.example.com',
-    apiScope: 'api://CHANGE_ME-api-client-id/Pedidos.ReadWrite'
+    apiScope: 'api://CHANGE_ME-api-client-id/AreasVerdes.ReadWrite'
   }
 };
