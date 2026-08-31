@@ -1,4 +1,4 @@
-# Pedidos360 — Gestión de Áreas Verdes Ciudadanas
+# — Gestión de Áreas Verdes Ciudadanas
 
 Proyecto del Parcial I (DSY1107). Sistema de gestión de áreas verdes municipales
 (plazas, parques, jardines) con arquitectura cloud-native: frontend Angular +
