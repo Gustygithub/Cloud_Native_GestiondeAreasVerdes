@@ -1,1 +1,57 @@
-<router-outlet></router-outlet>
+@if (auth.isLoggedIn()) {
+  <div class="shell">
+    <!-- Sidebar (versión web del menú móvil del mockup) -->
+    <aside class="sidebar" [class.abierto]="menuAbierto">
+      <div class="brand">
+        <span class="brand-logo">🌳</span>
+        <span class="brand-name">Áreas Verdes<small>Ciudadanas</small></span>
+      </div>
+
+      <nav class="nav">
+        <a routerLink="/" routerLinkActive="activo" [routerLinkActiveOptions]="{ exact: true }" (click)="cerrarMenu()">
+          <span class="ico">🏠</span> Inicio
+        </a>
+        <a routerLink="/reportes" routerLinkActive="activo" (click)="cerrarMenu()">
+          <span class="ico">📝</span> {{ auth.hasRole('Admin') ? 'Reportes' : 'Mis reportes' }}
+        </a>
+        @if (auth.hasRole('Admin')) {
+          <a routerLink="/admin" routerLinkActive="activo" (click)="cerrarMenu()">
+            <span class="ico">🛠️</span> Panel Admin
+          </a>
+        }
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user">
+          <div class="avatar">{{ iniciales }}</div>
+          <div class="user-info">
+            <strong>{{ auth.displayName || 'Usuario' }}</strong>
+            <small>{{ auth.roles.join(', ') || 'sin rol' }}</small>
+          </div>
+        </div>
+        <button class="btn btn-outline btn-sm btn-block" (click)="logout()">Cerrar sesión</button>
+      </div>
+    </aside>
+
+    @if (menuAbierto) {
+      <div class="backdrop" (click)="cerrarMenu()"></div>
+    }
+
+    <div class="main">
+      <header class="topbar">
+        <button class="hamburguesa" (click)="menuAbierto = !menuAbierto" aria-label="Menú">☰</button>
+        <div class="topbar-title">Gestión de Áreas Verdes</div>
+        <div class="topbar-user">
+          <div class="avatar sm">{{ iniciales }}</div>
+        </div>
+      </header>
+
+      <main class="content">
+        <router-outlet></router-outlet>
+      </main>
+    </div>
+  </div>
+} @else {
+  <!-- Sin sesión: landing a pantalla completa -->
+  <router-outlet></router-outlet>
+}

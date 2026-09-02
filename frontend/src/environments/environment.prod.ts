@@ -4,6 +4,7 @@
 // secretas porque una SPA no las necesita (PKCE), solo IDs públicos.
 export const environment = {
   production: true,
+  demo: false,
   apiBaseUrl: 'https://CHANGE_ME.execute-api.us-east-1.amazonaws.com/api',
   azureAd: {
     clientId: 'CHANGE_ME-spa-client-id',

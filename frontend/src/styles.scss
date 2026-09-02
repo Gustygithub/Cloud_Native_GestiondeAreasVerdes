@@ -1,1 +1,242 @@
-/* You can add global styles to this file, and also import other style files */
+/* ============================================================
+   Áreas Verdes Ciudadanas — Design System global
+   Estética "verde naturaleza": degradados suaves, tarjetas
+   redondeadas, acentos lima. Adaptado a web (no móvil).
+   ============================================================ */
+
+:root {
+  /* Paleta verde */
+  --green-900: #14432a;
+  --green-800: #1c5c39;
+  --green-700: #237a49;
+  --green-600: #2e9e5b;
+  --green-500: #3fb96e;
+  --green-400: #63cd88;
+  --green-300: #9fe3b4;
+  --green-200: #c9f0d5;
+  --green-100: #e7f8ec;
+  --lime: #b8e938;
+  --lime-dark: #93c516;
+
+  /* Neutros */
+  --ink: #12281c;
+  --muted: #5f7268;
+  --line: #e2ebe5;
+  --bg: #f2f7f3;
+  --surface: #ffffff;
+  --surface-2: #f7fbf8;
+
+  /* Estados */
+  --st-pendiente: #f0a03c;
+  --st-pendiente-bg: #fdf1e1;
+  --st-revision: #4a90d9;
+  --st-revision-bg: #e7f0fb;
+  --st-mantenimiento: #8b5cf6;
+  --st-mantenimiento-bg: #f0eafd;
+  --st-resuelto: #2e9e5b;
+  --st-resuelto-bg: #e7f8ec;
+  --st-error: #d64545;
+  --st-error-bg: #fbe9e9;
+
+  /* Formas y sombras */
+  --radius: 16px;
+  --radius-sm: 10px;
+  --radius-lg: 24px;
+  --shadow-sm: 0 2px 8px rgba(20, 67, 42, 0.06);
+  --shadow: 0 10px 30px rgba(20, 67, 42, 0.10);
+  --shadow-lg: 0 20px 45px rgba(20, 67, 42, 0.16);
+
+  --gradient: linear-gradient(150deg, var(--green-500) 0%, var(--green-700) 100%);
+  --gradient-soft: linear-gradient(150deg, var(--green-400) 0%, var(--green-600) 100%);
+
+  --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-head: 'Poppins', var(--font-body);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font-body);
+  color: var(--ink);
+  background: var(--bg);
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-head);
+  color: var(--green-900);
+  line-height: 1.2;
+  margin: 0 0 .4em;
+}
+
+a { color: var(--green-700); text-decoration: none; }
+a:hover { color: var(--green-800); }
+
+/* ---------- Botones ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  font-family: var(--font-head);
+  font-weight: 600;
+  font-size: .95rem;
+  padding: .7rem 1.4rem;
+  border-radius: 999px;
+  border: none;
+  cursor: pointer;
+  transition: transform .15s ease, box-shadow .2s ease, background .2s ease, color .2s ease;
+  white-space: nowrap;
+}
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+
+.btn-primary {
+  background: var(--gradient);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(46, 158, 91, 0.30);
+}
+.btn-primary:hover { box-shadow: 0 12px 26px rgba(46, 158, 91, 0.42); color: #fff; }
+
+.btn-lime {
+  background: var(--lime);
+  color: var(--green-900);
+  box-shadow: 0 8px 20px rgba(147, 197, 22, 0.35);
+}
+.btn-lime:hover { background: var(--lime-dark); }
+
+.btn-ghost {
+  background: var(--green-100);
+  color: var(--green-800);
+}
+.btn-ghost:hover { background: var(--green-200); color: var(--green-900); }
+
+.btn-outline {
+  background: transparent;
+  color: var(--green-700);
+  border: 1.5px solid var(--green-300);
+}
+.btn-outline:hover { background: var(--green-100); }
+
+.btn-sm { padding: .45rem .9rem; font-size: .85rem; }
+.btn-block { width: 100%; }
+
+/* ---------- Tarjetas ---------- */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  padding: 1.5rem;
+}
+.card-title {
+  font-family: var(--font-head);
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin: 0 0 1rem;
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+}
+
+/* ---------- Formularios ---------- */
+label { display: block; }
+.field { display: flex; flex-direction: column; gap: .4rem; margin-bottom: 1rem; }
+.field > span, label > span {
+  font-weight: 600;
+  font-size: .82rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+
+input, select, textarea {
+  font-family: var(--font-body);
+  font-size: .95rem;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: .7rem .9rem;
+  width: 100%;
+  transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+}
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--green-400);
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(63, 185, 110, 0.15);
+}
+textarea { resize: vertical; min-height: 80px; }
+
+/* ---------- Badges de estado ---------- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  font-size: .74rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+  padding: .28rem .7rem;
+  border-radius: 999px;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+.badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.badge-pendiente { color: var(--st-pendiente); background: var(--st-pendiente-bg); }
+.badge-en_revision, .badge-en-revision { color: var(--st-revision); background: var(--st-revision-bg); }
+.badge-en_mantenimiento, .badge-en-mantenimiento, .badge-en_curso { color: var(--st-mantenimiento); background: var(--st-mantenimiento-bg); }
+.badge-resuelto, .badge-completado, .badge-activa { color: var(--st-resuelto); background: var(--st-resuelto-bg); }
+.badge-programado { color: var(--st-revision); background: var(--st-revision-bg); }
+.badge-inactiva { color: var(--muted); background: #eef1ef; }
+
+/* ---------- Tablas ---------- */
+.table-wrap { overflow-x: auto; border-radius: var(--radius); }
+table.data {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .92rem;
+}
+table.data thead th {
+  text-align: left;
+  font-family: var(--font-head);
+  font-size: .78rem;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--muted);
+  padding: .75rem 1rem;
+  border-bottom: 2px solid var(--line);
+}
+table.data tbody td {
+  padding: .85rem 1rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+table.data tbody tr:last-child td { border-bottom: none; }
+table.data tbody tr:hover { background: var(--surface-2); }
+table.data .empty { text-align: center; color: var(--muted); padding: 2rem; font-style: italic; }
+
+/* ---------- Utilidades ---------- */
+.alert {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  background: var(--st-error-bg);
+  color: var(--st-error);
+  border: 1px solid #f3caca;
+  border-radius: var(--radius-sm);
+  padding: .8rem 1rem;
+  font-weight: 500;
+  font-size: .9rem;
+  margin-bottom: 1.25rem;
+}
+.muted { color: var(--muted); }
+.loading { color: var(--muted); display: flex; align-items: center; gap: .6rem; padding: 1rem 0; }

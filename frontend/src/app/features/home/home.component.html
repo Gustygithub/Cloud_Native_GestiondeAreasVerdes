@@ -1,18 +1,104 @@
-<section class="home">
-  <h1>Áreas Verdes Ciudadanas</h1>
-
-  @if (!auth.isLoggedIn()) {
-    <p>Iniciá sesión con tu cuenta corporativa (Azure AD) para reportar problemas en plazas y parques.</p>
-    <button (click)="login()">Iniciar sesión</button>
-  } @else {
-    <p>Hola, <strong>{{ auth.displayName }}</strong></p>
-    <p class="roles">Roles: {{ auth.roles.join(', ') || 'sin roles asignados' }}</p>
-    <div class="acciones">
-      <a routerLink="/reportes">{{ auth.hasRole('Admin') ? 'Ver reportes' : 'Mis reportes' }}</a>
-      @if (auth.hasRole('Admin')) {
-        <a routerLink="/admin">Panel Admin</a>
-      }
-      <button (click)="logout()">Cerrar sesión</button>
+@if (!auth.isLoggedIn()) {
+  <!-- ===== Landing pública (sin sesión) ===== -->
+  <div class="landing">
+    <div class="landing-hero">
+      <div class="hero-copy">
+        <span class="pill">🌱 Ciudad más verde</span>
+        <h1>Cuida tus plazas y parques.<br>Empieza reportando.</h1>
+        <p>
+          Plataforma ciudadana para reportar problemas en las áreas verdes de tu comuna
+          —basura, poda, iluminación o juegos dañados— y seguir su reparación en tiempo real.
+        </p>
+        @if (demo) {
+          <div class="demo-box">
+            <span class="demo-tag">🧪 Modo demo — prueba local sin Azure</span>
+            <div class="hero-actions">
+              <button class="btn btn-lime" (click)="loginDemo('Ciudadano')">Entrar como Ciudadano</button>
+              <button class="btn btn-primary" (click)="loginDemo('Admin')">Entrar como Administrador</button>
+            </div>
+            <a class="hero-link-plain" href="#como-funciona">Ver cómo funciona ↓</a>
+          </div>
+        } @else {
+          <div class="hero-actions">
+            <button class="btn btn-lime" (click)="login()">Comenzar ahora →</button>
+            <a class="btn btn-outline hero-link" href="#como-funciona">Cómo funciona</a>
+          </div>
+        }
+        <div class="hero-stats">
+          <div><strong>4</strong><span>categorías</span></div>
+          <div><strong>100%</strong><span>seguimiento</span></div>
+          <div><strong>24/7</strong><span>disponible</span></div>
+        </div>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="leaf leaf-1">🌿</div>
+        <div class="leaf leaf-2">🍃</div>
+        <div class="hero-card">
+          <div class="hc-top"><span class="badge badge-resuelto">Resuelto</span><small>Plaza Ñuñoa</small></div>
+          <div class="hc-body">🌳 Poda de árboles completada</div>
+          <div class="hc-bar"><span></span></div>
+        </div>
+      </div>
     </div>
-  }
-</section>
+
+    <div class="landing-how" id="como-funciona">
+      <h2>Cómo funciona</h2>
+      <div class="steps">
+        <div class="step">
+          <span class="step-ico">🔐</span>
+          <h3>1. Inicia sesión</h3>
+          <p>Accede de forma segura con tu cuenta (Azure AD). Tus datos están protegidos.</p>
+        </div>
+        <div class="step">
+          <span class="step-ico">📝</span>
+          <h3>2. Reporta</h3>
+          <p>Elige el área verde, la categoría del problema y describe lo que viste.</p>
+        </div>
+        <div class="step">
+          <span class="step-ico">📈</span>
+          <h3>3. Da seguimiento</h3>
+          <p>Sigue el estado de tu reporte hasta que la municipalidad lo resuelve.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+} @else {
+  <!-- ===== Bienvenida (con sesión) ===== -->
+  <section class="bienvenida">
+    <div class="hero-mini">
+      <div>
+        <span class="pill">Hola de nuevo 👋</span>
+        <h1>{{ auth.displayName || 'Ciudadano' }}</h1>
+        <p class="muted">
+          {{ auth.hasRole('Admin')
+            ? 'Gestiona las áreas verdes, revisa reportes y programa mantenimientos.'
+            : 'Reporta problemas en tus plazas y parques, y sigue su avance.' }}
+        </p>
+      </div>
+    </div>
+
+    <div class="acciones-grid">
+      <a class="accion-card" routerLink="/reportes">
+        <span class="ac-ico">📝</span>
+        <h3>{{ auth.hasRole('Admin') ? 'Ver reportes' : 'Mis reportes' }}</h3>
+        <p>{{ auth.hasRole('Admin') ? 'Revisa y actualiza el estado de todos los reportes.' : 'Crea un reporte nuevo o revisa el estado de los tuyos.' }}</p>
+        <span class="ac-link">Entrar →</span>
+      </a>
+
+      @if (auth.hasRole('Admin')) {
+        <a class="accion-card" routerLink="/admin">
+          <span class="ac-ico">🛠️</span>
+          <h3>Panel Admin</h3>
+          <p>Administra áreas verdes y programa mantenimientos.</p>
+          <span class="ac-link">Entrar →</span>
+        </a>
+      }
+
+      <div class="accion-card estatica">
+        <span class="ac-ico">🌳</span>
+        <h3>Ciudad más verde</h3>
+        <p>Cada reporte ayuda a mantener sanas las plazas y parques de tu comuna.</p>
+      </div>
+    </div>
+  </section>
+}

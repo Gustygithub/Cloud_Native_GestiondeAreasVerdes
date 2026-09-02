@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { AreaVerdeService } from '../../core/services/area-verde.service';
 import { MantenimientoService } from '../../core/services/mantenimiento.service';
 import { ReporteService } from '../../core/services/reporte.service';
-import { AreaVerde, MantenimientoResponse, ReporteResponse, TipoAreaVerde } from '../../core/models/reporte.model';
+import { AreaVerde, CategoriaReporte, EstadoMantenimiento, EstadoReporte, MantenimientoResponse, ReporteResponse, TipoAreaVerde } from '../../core/models/reporte.model';
 
 @Component({
   selector: 'app-admin',
@@ -16,9 +16,47 @@ import { AreaVerde, MantenimientoResponse, ReporteResponse, TipoAreaVerde } from
 export class AdminComponent implements OnInit {
   areasVerdes: AreaVerde[] = [];
   mantenimientos: MantenimientoResponse[] = [];
+  reportes: ReporteResponse[] = [];
   reportesPendientes: ReporteResponse[] = [];
 
   tipos: TipoAreaVerde[] = ['PLAZA', 'PARQUE', 'JARDIN'];
+
+  private readonly etiquetasEstado: Record<EstadoReporte, string> = {
+    PENDIENTE: 'Pendiente', EN_REVISION: 'En revisión',
+    EN_MANTENIMIENTO: 'En mantenimiento', RESUELTO: 'Resuelto'
+  };
+  private readonly etiquetasCategoria: Record<CategoriaReporte, string> = {
+    BASURA: 'Basura', PODA: 'Poda', ILUMINACION: 'Iluminación',
+    JUEGOS_DANADOS: 'Juegos dañados', OTRO: 'Otro'
+  };
+  private readonly etiquetasMant: Record<EstadoMantenimiento, string> = {
+    PROGRAMADO: 'Programado', EN_CURSO: 'En curso', COMPLETADO: 'Completado'
+  };
+
+  private readonly etiquetasArea: Record<string, string> = {
+    ACTIVA: 'Activa', EN_MANTENIMIENTO: 'En mantenimiento', INACTIVA: 'Deshabilitada'
+  };
+
+  etiquetaEstado(e: string): string { return this.etiquetasEstado[e as EstadoReporte] ?? e; }
+  etiquetaCategoria(c: string): string { return this.etiquetasCategoria[c as CategoriaReporte] ?? c; }
+  etiquetaMant(e: string): string { return this.etiquetasMant[e as EstadoMantenimiento] ?? e; }
+  etiquetaArea(e: string): string { return this.etiquetasArea[e] ?? e; }
+  claseBadge(e: string): string { return 'badge-' + e.toLowerCase(); }
+
+  /* ---- Métricas del dashboard ---- */
+  get totalReportes(): number { return this.reportes.length; }
+  get totalPendientes(): number { return this.reportes.filter(r => r.estado === 'PENDIENTE').length; }
+  get totalResueltos(): number { return this.reportes.filter(r => r.estado === 'RESUELTO').length; }
+  get areasEnMantenimiento(): number { return this.areasVerdes.filter(a => a.estado === 'EN_MANTENIMIENTO').length; }
+
+  get distribucionEstados(): { estado: EstadoReporte; label: string; total: number; pct: number }[] {
+    const estados: EstadoReporte[] = ['PENDIENTE', 'EN_REVISION', 'EN_MANTENIMIENTO', 'RESUELTO'];
+    const total = this.reportes.length || 1;
+    return estados.map(estado => {
+      const t = this.reportes.filter(r => r.estado === estado).length;
+      return { estado, label: this.etiquetaEstado(estado), total: t, pct: Math.round((t / total) * 100) };
+    });
+  }
 
   nuevaAreaNombre = '';
   nuevaAreaUbicacion = '';
@@ -53,7 +91,22 @@ export class AdminComponent implements OnInit {
 
   cargarReportesPendientes(): void {
     this.reporteService.listarTodos().subscribe((reportes) => {
+      this.reportes = reportes;
       this.reportesPendientes = reportes.filter((r) => r.mantenimientoId === null && r.estado !== 'RESUELTO');
+    });
+  }
+
+  deshabilitarArea(area: AreaVerde): void {
+    this.areaVerdeService.deshabilitar(area.id).subscribe({
+      next: () => this.cargarAreasVerdes(),
+      error: (err) => (this.error = this.mensajeError(err))
+    });
+  }
+
+  habilitarArea(area: AreaVerde): void {
+    this.areaVerdeService.habilitar(area.id).subscribe({
+      next: () => this.cargarAreasVerdes(),
+      error: (err) => (this.error = this.mensajeError(err))
     });
   }
 
