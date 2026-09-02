@@ -1,4 +1,4 @@
-# Refactor: Pedidos360 → Gestión de Áreas Verdes Ciudadanas
+# Refactor: AreasVerdes → Gestión de Áreas Verdes Ciudadanas
 
 ## Contexto
 El proyecto base (backend Spring Boot + frontend Angular con MSAL, seguridad JWT,

@@ -11,7 +11,7 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.pedidos360</groupId>
+    <groupId>com.areasverdes</groupId>
     <artifactId>ms-reportes</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>ms-reportes</name>
