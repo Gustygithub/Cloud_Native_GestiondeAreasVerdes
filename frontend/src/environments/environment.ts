@@ -4,6 +4,9 @@
 // para poder cambiarlos por ambiente sin tocar componentes/servicios.
 export const environment = {
   production: false,
+  // MODO DEMO: login local simulado + datos de ejemplo en memoria, para probar toda
+  // la app sin Azure ni backend. Poner en false para usar el login real (MSAL/Azure).
+  demo: true,
   apiBaseUrl: 'http://localhost:8080/api',
   azureAd: {
     clientId: 'CHANGE_ME-spa-client-id',

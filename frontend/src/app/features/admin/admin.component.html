@@ -1,131 +1,166 @@
 <section class="admin">
-  <h1>Panel Admin</h1>
+  <header class="page-head">
+    <div>
+      <h1>Panel de administración</h1>
+      <p class="muted">Métricas, áreas verdes y mantenimientos de la comuna.</p>
+    </div>
+  </header>
 
   @if (error) {
-    <p class="error">{{ error }}</p>
+    <div class="alert">⚠️ {{ error }}</div>
   }
 
-  <div class="columnas">
-    <div class="columna">
-      <h2>Áreas verdes</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Nombre</th>
-            <th>Ubicación</th>
-            <th>Tipo</th>
-            <th>Estado</th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (area of areasVerdes; track area.id) {
-            <tr>
-              <td>{{ area.nombre }}</td>
-              <td>{{ area.ubicacion }}</td>
-              <td>{{ area.tipo }}</td>
-              <td>{{ area.estado }}</td>
-            </tr>
-          } @empty {
-            <tr><td colspan="4">No hay áreas verdes todavía.</td></tr>
-          }
-        </tbody>
-      </table>
+  <!-- ===== Métricas ===== -->
+  <div class="stats">
+    <div class="stat-card">
+      <span class="stat-ico verde">📋</span>
+      <div><strong>{{ totalReportes }}</strong><span>Reportes totales</span></div>
+    </div>
+    <div class="stat-card">
+      <span class="stat-ico naranja">⏳</span>
+      <div><strong>{{ totalPendientes }}</strong><span>Pendientes</span></div>
+    </div>
+    <div class="stat-card">
+      <span class="stat-ico ok">✅</span>
+      <div><strong>{{ totalResueltos }}</strong><span>Resueltos</span></div>
+    </div>
+    <div class="stat-card">
+      <span class="stat-ico morado">🛠️</span>
+      <div><strong>{{ areasEnMantenimiento }}</strong><span>Áreas en mantenimiento</span></div>
+    </div>
+  </div>
 
-      <form class="form-area" (ngSubmit)="crearAreaVerde()">
-        <h3>Nueva área verde</h3>
-        <label>
-          Nombre
-          <input name="nombre" [(ngModel)]="nuevaAreaNombre" required />
-        </label>
-        <label>
-          Ubicación
-          <input name="ubicacion" [(ngModel)]="nuevaAreaUbicacion" required />
-        </label>
-        <label>
-          Tipo
-          <select name="tipo" [(ngModel)]="nuevaAreaTipo" required>
-            @for (tipo of tipos; track tipo) {
-              <option [value]="tipo">{{ tipo }}</option>
+  <!-- ===== Distribución de estados (gráfico CSS) ===== -->
+  <div class="card grafico">
+    <h2 class="card-title">📊 Reportes por estado</h2>
+    <div class="barras">
+      @for (d of distribucionEstados; track d.estado) {
+        <div class="barra-row">
+          <span class="barra-label">{{ d.label }}</span>
+          <div class="barra-track">
+            <div class="barra-fill" [ngClass]="claseBadge(d.estado)" [style.width.%]="d.pct"></div>
+          </div>
+          <span class="barra-val">{{ d.total }}</span>
+        </div>
+      }
+    </div>
+  </div>
+
+  <!-- ===== Gestión de áreas verdes + Programar mantenimiento ===== -->
+  <div class="columnas">
+    <div class="card">
+      <h2 class="card-title">🌳 Áreas verdes</h2>
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr><th>Nombre</th><th>Ubicación</th><th>Tipo</th><th>Estado</th><th></th></tr>
+          </thead>
+          <tbody>
+            @for (area of areasVerdes; track area.id) {
+              <tr [class.fila-inactiva]="area.estado === 'INACTIVA'">
+                <td><strong>{{ area.nombre }}</strong></td>
+                <td class="muted">{{ area.ubicacion }}</td>
+                <td>{{ area.tipo }}</td>
+                <td><span class="badge" [ngClass]="claseBadge(area.estado)">{{ etiquetaArea(area.estado) }}</span></td>
+                <td>
+                  @if (area.estado === 'INACTIVA') {
+                    <button class="btn btn-ghost btn-sm" (click)="habilitarArea(area)">Habilitar</button>
+                  } @else {
+                    <button class="btn btn-outline btn-sm" (click)="deshabilitarArea(area)">Deshabilitar</button>
+                  }
+                </td>
+              </tr>
+            } @empty {
+              <tr><td class="empty" colspan="5">No hay áreas verdes registradas.</td></tr>
             }
+          </tbody>
+        </table>
+      </div>
+
+      <form class="sub-form" (ngSubmit)="crearAreaVerde()">
+        <h3>Nueva área verde</h3>
+        <div class="grid-2">
+          <label class="field"><span>Nombre</span><input name="nombre" [(ngModel)]="nuevaAreaNombre" required /></label>
+          <label class="field"><span>Ubicación</span><input name="ubicacion" [(ngModel)]="nuevaAreaUbicacion" required /></label>
+        </div>
+        <label class="field">
+          <span>Tipo</span>
+          <select name="tipo" [(ngModel)]="nuevaAreaTipo" required>
+            @for (tipo of tipos; track tipo) { <option [value]="tipo">{{ tipo }}</option> }
           </select>
         </label>
-        <button type="submit">Crear área verde</button>
+        <button type="submit" class="btn btn-primary">Crear área verde</button>
       </form>
     </div>
 
-    <div class="columna">
-      <h2>Programar mantenimiento</h2>
-      <p class="ayuda">Elegí un área y los reportes pendientes que ese mantenimiento va a resolver.</p>
+    <div class="card">
+      <h2 class="card-title">🗓️ Programar mantenimiento</h2>
+      <p class="muted ayuda">Elige un área y los reportes pendientes que este mantenimiento resolverá.</p>
 
-      <form class="form-mantenimiento" (ngSubmit)="programarMantenimiento()">
-        <label>
-          Área verde
+      <form class="sub-form" (ngSubmit)="programarMantenimiento()">
+        <label class="field">
+          <span>Área verde</span>
           <select name="area" [(ngModel)]="mantenimientoAreaId" required>
-            <option [ngValue]="null">Seleccioná un área</option>
+            <option [ngValue]="null">Selecciona un área</option>
             @for (area of areasVerdes; track area.id) {
-              <option [ngValue]="area.id">{{ area.nombre }} ({{ area.estado }})</option>
+              @if (area.estado !== 'INACTIVA') {
+                <option [ngValue]="area.id">{{ area.nombre }} ({{ etiquetaArea(area.estado) }})</option>
+              }
             }
           </select>
         </label>
-        <label>
-          Fecha programada
-          <input type="date" name="fecha" [(ngModel)]="mantenimientoFecha" required />
-        </label>
-        <label>
-          Responsable (opcional)
-          <input name="responsable" [(ngModel)]="mantenimientoResponsable" />
-        </label>
+        <div class="grid-2">
+          <label class="field"><span>Fecha programada</span><input type="date" name="fecha" [(ngModel)]="mantenimientoFecha" required /></label>
+          <label class="field"><span>Responsable (opcional)</span><input name="responsable" [(ngModel)]="mantenimientoResponsable" /></label>
+        </div>
 
-        <fieldset>
-          <legend>Reportes pendientes</legend>
-          @for (reporte of reportesPendientes; track reporte.id) {
-            <label class="checkbox">
-              <input
-                type="checkbox"
-                [checked]="reportesSeleccionados.has(reporte.id)"
-                (change)="toggleReporteSeleccionado(reporte.id)"
-              />
-              #{{ reporte.id }} — {{ reporte.areaVerdeNombre }}: {{ reporte.descripcion }}
-            </label>
-          } @empty {
-            <p>No hay reportes pendientes sin mantenimiento asignado.</p>
-          }
-        </fieldset>
+        <div class="field">
+          <span>Reportes pendientes a resolver</span>
+          <div class="checklist">
+            @for (reporte of reportesPendientes; track reporte.id) {
+              <label class="check-item" [class.marcado]="reportesSeleccionados.has(reporte.id)">
+                <input type="checkbox" [checked]="reportesSeleccionados.has(reporte.id)" (change)="toggleReporteSeleccionado(reporte.id)" />
+                <span><strong>#{{ reporte.id }}</strong> · {{ reporte.areaVerdeNombre }} — {{ reporte.descripcion }}</span>
+              </label>
+            } @empty {
+              <p class="muted vacio">No hay reportes pendientes sin mantenimiento asignado.</p>
+            }
+          </div>
+        </div>
 
-        <button type="submit">Programar mantenimiento</button>
+        <button type="submit" class="btn btn-primary">Programar mantenimiento</button>
       </form>
     </div>
   </div>
 
-  <h2>Mantenimientos</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>ID</th>
-        <th>Área verde</th>
-        <th>Fecha</th>
-        <th>Estado</th>
-        <th>Responsable</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      @for (mantenimiento of mantenimientos; track mantenimiento.id) {
-        <tr>
-          <td>{{ mantenimiento.id }}</td>
-          <td>{{ mantenimiento.areaVerdeNombre }}</td>
-          <td>{{ mantenimiento.fechaProgramada }}</td>
-          <td>{{ mantenimiento.estado }}</td>
-          <td>{{ mantenimiento.responsable || '—' }}</td>
-          <td>
-            @if (mantenimiento.estado !== 'COMPLETADO') {
-              <button (click)="completarMantenimiento(mantenimiento)">Marcar completado</button>
-            }
-          </td>
-        </tr>
-      } @empty {
-        <tr><td colspan="6">No hay mantenimientos programados.</td></tr>
-      }
-    </tbody>
-  </table>
+  <!-- ===== Mantenimientos ===== -->
+  <div class="card">
+    <h2 class="card-title">🔧 Mantenimientos</h2>
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr><th>#</th><th>Área verde</th><th>Fecha</th><th>Estado</th><th>Responsable</th><th>Reportes</th><th></th></tr>
+        </thead>
+        <tbody>
+          @for (m of mantenimientos; track m.id) {
+            <tr>
+              <td class="muted">{{ m.id }}</td>
+              <td><strong>{{ m.areaVerdeNombre }}</strong></td>
+              <td>{{ m.fechaProgramada }}</td>
+              <td><span class="badge" [ngClass]="claseBadge(m.estado)">{{ etiquetaMant(m.estado) }}</span></td>
+              <td>{{ m.responsable || '—' }}</td>
+              <td class="muted">{{ m.reportes.length }}</td>
+              <td>
+                @if (m.estado !== 'COMPLETADO') {
+                  <button class="btn btn-ghost btn-sm" (click)="completarMantenimiento(m)">Marcar completado</button>
+                }
+              </td>
+            </tr>
+          } @empty {
+            <tr><td class="empty" colspan="7">No hay mantenimientos programados.</td></tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
 </section>

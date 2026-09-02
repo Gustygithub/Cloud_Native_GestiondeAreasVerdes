@@ -1,5 +1,5 @@
 export type TipoAreaVerde = 'PLAZA' | 'PARQUE' | 'JARDIN';
-export type EstadoAreaVerde = 'ACTIVA' | 'EN_MANTENIMIENTO';
+export type EstadoAreaVerde = 'ACTIVA' | 'EN_MANTENIMIENTO' | 'INACTIVA';
 
 export interface AreaVerde {
   id: number;

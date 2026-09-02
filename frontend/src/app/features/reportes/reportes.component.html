@@ -1,84 +1,99 @@
 <section class="reportes">
-  <h1>{{ esAdmin ? 'Todos los reportes' : 'Mis reportes' }}</h1>
+  <header class="page-head">
+    <div>
+      <h1>{{ esAdmin ? 'Todos los reportes' : 'Mis reportes' }}</h1>
+      <p class="muted">
+        {{ esAdmin ? 'Revisa y actualiza el estado de los reportes ciudadanos.' : 'Reporta un problema y sigue su avance.' }}
+      </p>
+    </div>
+    <span class="contador">{{ reportes.length }} {{ reportes.length === 1 ? 'reporte' : 'reportes' }}</span>
+  </header>
 
   @if (error) {
-    <p class="error">{{ error }}</p>
+    <div class="alert">⚠️ {{ error }}</div>
   }
 
-  @if (cargando) {
-    <p>Cargando...</p>
-  } @else {
-    <table>
-      <thead>
-        <tr>
-          <th>ID</th>
-          <th>Área verde</th>
-          <th>Categoría</th>
-          <th>Descripción</th>
-          <th>Estado</th>
-          @if (esAdmin) {
-            <th>Ciudadano</th>
-            <th></th>
-          }
-        </tr>
-      </thead>
-      <tbody>
-        @for (reporte of reportes; track reporte.id) {
-          <tr>
-            <td>{{ reporte.id }}</td>
-            <td>{{ reporte.areaVerdeNombre }}</td>
-            <td>{{ reporte.categoria }}</td>
-            <td>{{ reporte.descripcion }}</td>
-            <td>{{ reporte.estado }}</td>
-            @if (esAdmin) {
-              <td>{{ reporte.ciudadanoNombre }}</td>
-              <td>
-                <select [ngModel]="reporte.estado" (ngModelChange)="cambiarEstado(reporte, $event)">
-                  @for (estado of estados; track estado) {
-                    <option [value]="estado">{{ estado }}</option>
+  <div class="layout" [class.con-form]="puedeCrear">
+    <!-- Lista de reportes -->
+    <div class="card lista">
+      @if (cargando) {
+        <p class="loading">⏳ Cargando reportes...</p>
+      } @else {
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Área verde</th>
+                <th>Categoría</th>
+                <th>Descripción</th>
+                <th>Estado</th>
+                @if (esAdmin) {
+                  <th>Ciudadano</th>
+                  <th>Cambiar estado</th>
+                }
+              </tr>
+            </thead>
+            <tbody>
+              @for (reporte of reportes; track reporte.id) {
+                <tr>
+                  <td class="id">{{ reporte.id }}</td>
+                  <td><strong>{{ reporte.areaVerdeNombre }}</strong></td>
+                  <td>{{ etiquetaCategoria(reporte.categoria) }}</td>
+                  <td class="desc">{{ reporte.descripcion }}</td>
+                  <td><span class="badge" [ngClass]="claseBadge(reporte.estado)">{{ etiquetaEstado(reporte.estado) }}</span></td>
+                  @if (esAdmin) {
+                    <td>{{ reporte.ciudadanoNombre }}</td>
+                    <td>
+                      <select [ngModel]="reporte.estado" (ngModelChange)="cambiarEstado(reporte, $event)">
+                        @for (estado of estados; track estado) {
+                          <option [value]="estado">{{ etiquetaEstado(estado) }}</option>
+                        }
+                      </select>
+                    </td>
                   }
-                </select>
-              </td>
+                </tr>
+              } @empty {
+                <tr><td class="empty" [attr.colspan]="esAdmin ? 7 : 5">Todavía no hay reportes registrados.</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </div>
+
+    <!-- Formulario de nuevo reporte (solo Ciudadano) -->
+    @if (puedeCrear) {
+      <form class="card nuevo-reporte" (ngSubmit)="crearReporte()">
+        <h2 class="card-title">📝 Reportar un problema</h2>
+
+        <label class="field">
+          <span>Área verde</span>
+          <select name="areaVerde" [(ngModel)]="nuevaAreaVerdeId" required>
+            <option [ngValue]="null">Selecciona una plaza o parque</option>
+            @for (area of areasVerdes; track area.id) {
+              <option [ngValue]="area.id">{{ area.nombre }} · {{ area.ubicacion }}</option>
             }
-          </tr>
-        } @empty {
-          <tr>
-            <td colspan="7">No hay reportes todavía.</td>
-          </tr>
-        }
-      </tbody>
-    </table>
-  }
+          </select>
+        </label>
 
-  @if (puedeCrear) {
-    <form class="nuevo-reporte" (ngSubmit)="crearReporte()">
-      <h2>Reportar un problema</h2>
+        <label class="field">
+          <span>Categoría</span>
+          <select name="categoria" [(ngModel)]="nuevaCategoria" required>
+            @for (categoria of categorias; track categoria) {
+              <option [value]="categoria">{{ etiquetaCategoria(categoria) }}</option>
+            }
+          </select>
+        </label>
 
-      <label>
-        Área verde
-        <select name="areaVerde" [(ngModel)]="nuevaAreaVerdeId" required>
-          <option [ngValue]="null">Seleccioná una plaza o parque</option>
-          @for (area of areasVerdes; track area.id) {
-            <option [ngValue]="area.id">{{ area.nombre }} ({{ area.ubicacion }})</option>
-          }
-        </select>
-      </label>
+        <label class="field">
+          <span>Descripción</span>
+          <textarea name="descripcion" [(ngModel)]="nuevaDescripcion" rows="4"
+                    placeholder="Describe el problema que observaste..." required></textarea>
+        </label>
 
-      <label>
-        Categoría
-        <select name="categoria" [(ngModel)]="nuevaCategoria" required>
-          @for (categoria of categorias; track categoria) {
-            <option [value]="categoria">{{ categoria }}</option>
-          }
-        </select>
-      </label>
-
-      <label>
-        Descripción
-        <textarea name="descripcion" [(ngModel)]="nuevaDescripcion" rows="3" required></textarea>
-      </label>
-
-      <button type="submit">Enviar reporte</button>
-    </form>
-  }
+        <button type="submit" class="btn btn-primary btn-block">Enviar reporte</button>
+      </form>
+    }
+  </div>
 </section>

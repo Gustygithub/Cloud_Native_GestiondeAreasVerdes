@@ -26,6 +26,19 @@ export class ReportesComponent implements OnInit {
   cargando = false;
   error = '';
 
+  private readonly etiquetasCategoria: Record<CategoriaReporte, string> = {
+    BASURA: 'Basura', PODA: 'Poda', ILUMINACION: 'Iluminación',
+    JUEGOS_DANADOS: 'Juegos dañados', OTRO: 'Otro'
+  };
+  private readonly etiquetasEstado: Record<EstadoReporte, string> = {
+    PENDIENTE: 'Pendiente', EN_REVISION: 'En revisión',
+    EN_MANTENIMIENTO: 'En mantenimiento', RESUELTO: 'Resuelto'
+  };
+
+  etiquetaCategoria(c: CategoriaReporte): string { return this.etiquetasCategoria[c] ?? c; }
+  etiquetaEstado(e: EstadoReporte): string { return this.etiquetasEstado[e] ?? e; }
+  claseBadge(e: EstadoReporte): string { return 'badge-' + e.toLowerCase(); }
+
   constructor(
     private reporteService: ReporteService,
     private areaVerdeService: AreaVerdeService,

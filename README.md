@@ -1,22 +1,56 @@
-# — Gestión de Áreas Verdes Ciudadanas
+# Gestión de Áreas Verdes Ciudadanas
 
-Proyecto del Parcial I (DSY1107). Sistema de gestión de áreas verdes municipales
-(plazas, parques, jardines) con arquitectura cloud-native: frontend Angular +
-backend Spring Boot, autenticación vía Azure AD (Microsoft Entra ID) con MSAL, y
-despliegue en AWS (EC2 + API Gateway + RDS). El nombre de carpeta/paquete
-(`pedidos360` / `com.pedidos360`) se mantiene desde el scaffold inicial del
-proyecto; el dominio de negocio es el de áreas verdes descrito abajo.
+Proyecto del Parcial I (DSY1107 — Desarrollo Cloud Native I). Sistema de gestión de
+áreas verdes municipales (plazas, parques, jardines) con arquitectura cloud-native:
+frontend **Angular** + **dos microservicios** Spring Boot, autenticación vía Azure AD
+(Microsoft Entra ID) con **MSAL**, protegidos con **API Gateway**, y despliegue en la nube.
 
-Este proyecto es independiente del resto del repo (FAENA): comparte solo el espacio
-de trabajo, no el código ni el stack.
+> Nota: los paquetes Java conservan la raíz `com.pedidos360` (del scaffold inicial):
+> `com.pedidos360.areas` y `com.pedidos360.reportes`. Es solo el nombre técnico interno;
+> el dominio de negocio real es el de áreas verdes descrito abajo.
 
 ## Estructura
 
 ```
-pedidos360/
-  backend/    Spring Boot 3 + Spring Security OAuth2 Resource Server
-  frontend/   Angular 19 + @azure/msal-angular
+Cloud_Native_GestiondeAreasVerdes/
+  ms-areas/      Microservicio de Áreas Verdes + Mantenimientos (Spring Boot 3, puerto 8082)
+  ms-reportes/   Microservicio de Reportes + Ciudadanos      (Spring Boot 3, puerto 8081)
+  frontend/      Angular 19 + @azure/msal-angular
 ```
+
+## Arquitectura de microservicios
+
+Dos microservicios **independientes**, cada uno con su propia base de datos y sus
+propias responsabilidades (RNF05 / RNF07), ambos como **OAuth2 Resource Server** que
+validan el mismo JWT de Azure AD:
+
+| Microservicio | Entidades propias | Rutas que atiende |
+|---|---|---|
+| **ms-areas** | `AreaVerde`, `Mantenimiento` | `/api/areas-verdes/**`, `/api/mantenimientos/**` |
+| **ms-reportes** | `Ciudadano`, `Reporte` | `/api/reportes/**` |
+
+**Comunicación entre servicios (cross-service):** como los datos están repartidos, hay
+dos referencias por ID (no relaciones JPA) resueltas con llamadas HTTP resilientes:
+
+- Al **crear un reporte**, ms-reportes llama a ms-areas para validar que el área existe
+  y guardar su nombre como snapshot ([`AreasClient`](ms-reportes/src/main/java/com/pedidos360/reportes/client/AreasClient.java)).
+- Al **programar/completar un mantenimiento**, ms-areas llama a ms-reportes para cambiar
+  el estado de los reportes asociados ([`ReportesClient`](ms-areas/src/main/java/com/pedidos360/areas/client/ReportesClient.java)),
+  usando un **endpoint idempotente** (`PATCH /api/reportes/estado`).
+
+**Robustez de esas llamadas (Resilience4j):**
+
+- **Timeouts** acotados en el `RestClient` (no se cuelga esperando al otro servicio).
+- **@Retry** con backoff: reintenta ante fallos transitorios (timeouts, 5xx).
+- **@CircuitBreaker**: si el otro servicio está caído, abre el circuito y responde **503**
+  en vez de acumular esperas.
+- **Consistencia sin estado a medias**:
+  - al *programar*, los cambios locales van dentro de una transacción y la llamada
+    remota es el último paso; si falla, la transacción hace **rollback**.
+  - al *completar*, se aplican primero los cambios remotos (reportes → `RESUELTO`) y
+    solo si tienen éxito se confirman los locales ("remoto primero").
+- **Propagación del JWT**: cada servicio reenvía el token del usuario en la llamada, así
+  el servicio destino también autentica y autoriza (no hay un canal "sin seguridad").
 
 ## Modelo de dominio
 
@@ -24,163 +58,183 @@ Un **Ciudadano** reporta un problema (**Reporte**) sobre un **AreaVerde** (plaza
 parque o jardín). El Admin revisa los reportes y programa un **Mantenimiento** para
 un área, asociando uno o más reportes pendientes a ese mantenimiento.
 
-- `AreaVerde`: nombre, ubicación, tipo (`PLAZA`/`PARQUE`/`JARDIN`), estado
-  (`ACTIVA`/`EN_MANTENIMIENTO`).
-- `Reporte`: ciudadano (FK), áreaVerde (FK), descripción, categoría (`BASURA`,
-  `PODA`, `ILUMINACION`, `JUEGOS_DANADOS`, `OTRO`), estado (`PENDIENTE` →
-  `EN_REVISION` → `EN_MANTENIMIENTO` → `RESUELTO`).
-- `Mantenimiento`: áreaVerde (FK), fecha programada, estado (`PROGRAMADO` →
-  `EN_CURSO` → `COMPLETADO`), responsable opcional, y los `Reporte` que resuelve.
-- `Ciudadano`: se resuelve automáticamente por el email del JWT al crear un
-  reporte (no se elige de un dropdown ni se manda por body) — se crea la fila la
-  primera vez que esa persona reporta algo.
+- `AreaVerde` (ms-areas): nombre, ubicación, tipo (`PLAZA`/`PARQUE`/`JARDIN`), estado
+  (`ACTIVA` / `EN_MANTENIMIENTO` / `INACTIVA`).
+- `Reporte` (ms-reportes): ciudadano (FK local), `areaVerdeId` + nombre (snapshot),
+  descripción, categoría (`BASURA`, `PODA`, `ILUMINACION`, `JUEGOS_DANADOS`, `OTRO`),
+  estado (`PENDIENTE` → `EN_REVISION` → `EN_MANTENIMIENTO` → `RESUELTO`).
+- `Mantenimiento` (ms-areas): áreaVerde (FK local), fecha programada, estado
+  (`PROGRAMADO` → `EN_CURSO` → `COMPLETADO`), responsable opcional, e IDs de los
+  `Reporte` que resuelve.
+- `Ciudadano` (ms-reportes): se resuelve automáticamente por el email del JWT al crear
+  un reporte — se crea la fila la primera vez que esa persona reporta algo.
 
-Regla de negocio: no se puede programar un mantenimiento sobre un área que ya está
-`EN_MANTENIMIENTO` (`AreaEnMantenimientoException` → 409). Al completar un
-mantenimiento, el área vuelve a `ACTIVA` y sus reportes asociados pasan a `RESUELTO`.
+Reglas de negocio: no se puede programar un mantenimiento sobre un área que ya está
+`EN_MANTENIMIENTO` (`AreaEnMantenimientoException` → 409). Al completar un mantenimiento,
+el área vuelve a `ACTIVA` y sus reportes asociados pasan a `RESUELTO`. Un área
+`INACTIVA` (deshabilitada por el Admin) no la ve el Ciudadano.
 
 ## Seguridad (lo crítico de la rúbrica)
 
-- El backend es un **OAuth2 Resource Server**: valida el JWT que llega en cada
-  request (`Authorization: Bearer <token>`) contra las claves públicas del tenant
-  de Azure AD — firma, issuer, expiración (todo esto lo hace `NimbusJwtDecoder`
-  automáticamente vía `issuer-uri`) y **audiencia** (validador custom en
-  [`AudienceValidator`](backend/src/main/java/com/pedidos360/config/AudienceValidator.java),
-  para asegurar que el token fue emitido específicamente para esta API).
-- Los roles de Azure AD (claim `roles` del token, App Roles) se mapean a
-  `ROLE_<rol>` en [`AzureAdJwtAuthenticationConverter`](backend/src/main/java/com/pedidos360/config/AzureAdJwtAuthenticationConverter.java)
-  y se usan en `@PreAuthorize` de cada endpoint (`ROLE_Admin`, `ROLE_Ciudadano`).
+- **Ambos microservicios** son **OAuth2 Resource Server**: validan el JWT de cada
+  request (`Authorization: Bearer <token>`) contra las claves públicas del tenant de
+  Azure AD — firma, issuer, expiración (`NimbusJwtDecoder` vía `issuer-uri`) y
+  **audiencia** (validador custom `AudienceValidator`).
+- Los roles de Azure AD (claim `roles`, App Roles) se mapean a `ROLE_<rol>`
+  (`AzureAdJwtAuthenticationConverter`) y se usan en `@PreAuthorize` de cada endpoint
+  (`ROLE_Admin`, `ROLE_Ciudadano`).
 - Sin token o token inválido → **401**. Token válido pero rol insuficiente → **403**
-  (ver `RestAuthEntryPoint` / `RestAccessDeniedHandler`).
-- El frontend usa `MsalGuard` para proteger rutas y `MsalInterceptor` para adjuntar
-  el token automáticamente — nunca se maneja el token a mano.
+  (`RestAuthEntryPoint` / `RestAccessDeniedHandler`). Servicio dependiente caído → **503**.
+- El frontend usa `MsalGuard` para proteger rutas y `MsalInterceptor` para adjuntar el
+  token automáticamente — nunca se maneja el token a mano.
 
 ## Cómo correrlo local
 
-El backend levanta por defecto con perfil `local` (H2 en memoria, sin necesidad de
-RDS), pero **sí necesita un tenant real de Azure AD** para poder crear el
-`JwtDecoder` (que arma el filtro de seguridad al bootear la app): no hay default a
-`common`, a propósito — el endpoint multi-tenant `common` devuelve un issuer
-"plantilla" que nunca matchea y el arranque falla con un error confuso. Con un
-tenant de Azure AD gratuito (o el del punto siguiente) alcanza, aunque todavía no
-tengas la SPA configurada:
+Cada microservicio levanta por defecto con perfil `local` (H2 en memoria, sin BD real),
+pero **sí necesita un tenant real de Azure AD** para crear el `JwtDecoder` al bootear.
+Levantá los dos backends (en dos terminales) y el frontend:
 
 ```bash
-cd pedidos360/backend
+# Terminal 1 — ms-reportes (puerto 8081)
+cd ms-reportes
 export AZURE_TENANT_ID=<tenant-id-real>
-export AZURE_API_CLIENT_ID=<client-id-de-pedidos360-api>
+export AZURE_API_CLIENT_ID=<client-id-de-la-app-API>
 mvn spring-boot:run
-```
 
-`mvn test` **no** necesita nada de esto: los tests reemplazan el `JwtDecoder` real
-por un mock (ver [`ReporteControllerSecurityTest`](backend/src/test/java/com/pedidos360/controller/ReporteControllerSecurityTest.java)),
-así que corren aislados de Azure AD.
+# Terminal 2 — ms-areas (puerto 8082)
+cd ms-areas
+export AZURE_TENANT_ID=<tenant-id-real>
+export AZURE_API_CLIENT_ID=<client-id-de-la-app-API>
+mvn spring-boot:run
 
-```bash
-cd pedidos360/frontend
+# Terminal 3 — frontend
+cd frontend
 npm install
 npm start
 ```
 
-Para probar el flujo real de login necesitás configurar Azure AD (siguiente sección) —
-sin eso, `MsalGuard` va a redirigir a un login que nunca va a completar.
+`mvn test` **no** necesita Azure: los tests reemplazan el `JwtDecoder` real por un mock,
+así que corren aislados.
+
+### Modo demo del frontend (para probar sin Azure)
+
+El frontend trae un **modo demo** (`demo: true` en `environment.ts`): login local
+simulado (Ciudadano / Admin) y datos en memoria, para navegar toda la app sin Azure ni
+backend. Para usar el login real y los microservicios, poné `demo: false`.
 
 ## Configurar Azure AD (obligatorio para el flujo end-to-end)
 
-Necesitás **dos App Registrations** en el mismo tenant de Azure AD:
+Necesitás **dos App Registrations** en el mismo tenant. **Una sola API** alcanza para
+los dos microservicios: ambos validan el mismo token (mismo tenant y misma audiencia).
 
-### 1. App Registration de la API (backend)
+### 1. App Registration de la API
 
 1. Azure Portal → Microsoft Entra ID → App registrations → New registration.
-   Nombre: `pedidos360-api`. Sin redirect URI.
-2. **Expose an API** → Set Application ID URI (queda como `api://<api-client-id>`).
-   → Add a scope, ej. `AreasVerdes.ReadWrite`.
-3. **App roles** → Create app role → `Admin` y `Ciudadano` (allowed member types:
-   Users/Groups). Esto es lo que llega como claim `roles` en el token.
-4. Anotar: **Tenant ID**, **Client ID de esta app (API)**.
+   Nombre: `areas-verdes-api`. Sin redirect URI.
+2. **Expose an API** → Set Application ID URI (`api://<api-client-id>`) → Add a scope,
+   ej. `AreasVerdes.ReadWrite`.
+3. **App roles** → `Admin` y `Ciudadano` (allowed member types: Users/Groups). Es lo
+   que llega como claim `roles` en el token.
+4. Anotar: **Tenant ID**, **Client ID de la API**.
 
 ### 2. App Registration de la SPA (frontend)
 
-1. New registration. Nombre: `pedidos360-spa`.
-   Platform: **Single-page application**, redirect URI `http://localhost:4200`
-   (y la URL real cuando se despliegue).
-2. **API permissions** → Add a permission → APIs de mi organización →
-   `pedidos360-api` → seleccionar el scope `AreasVerdes.ReadWrite`.
-3. **Enterprise applications** → `pedidos360-spa` → Users and groups → asignar
-   usuarios de prueba con rol `Admin` o `Ciudadano` (los App Roles se asignan acá,
-   no en la App Registration).
-4. Anotar: **Client ID de esta app (SPA)**.
+1. New registration. Nombre: `areas-verdes-spa`.
+   Platform: **Single-page application**, redirect URI `http://localhost:4200`.
+2. **API permissions** → `areas-verdes-api` → scope `AreasVerdes.ReadWrite`.
+3. **Enterprise applications** → `areas-verdes-spa` → Users and groups → asignar
+   usuarios de prueba con rol `Admin` o `Ciudadano`.
+4. Anotar: **Client ID de la SPA**.
 
-### 3. Configurar el backend
+### 3. Configurar los microservicios
 
-Variables de entorno (ver [`application.yml`](backend/src/main/resources/application.yml)):
+Las **mismas** variables de entorno van en **los dos** servicios (ver los
+`application.yml`):
 
 | Variable | Valor |
 |---|---|
 | `AZURE_TENANT_ID` | Tenant ID de Azure AD |
-| `AZURE_API_CLIENT_ID` | Client ID de `pedidos360-api` (se valida como `aud` del token) |
-| `APP_PROFILE` | `local` (default, H2) o `prod` (Postgres/RDS) |
+| `AZURE_API_CLIENT_ID` | Client ID de `areas-verdes-api` (se valida como `aud` del token) |
+| `APP_PROFILE` | `local` (default, H2) o `prod` (Azure Database for PostgreSQL) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Solo si `APP_PROFILE=prod` |
+| `DB_SSLMODE` | Opcional; por defecto `require` (Azure exige SSL) |
+| `MS_AREAS_URL` | (ms-reportes) URL de ms-areas — default `http://localhost:8082` |
+| `MS_REPORTES_URL` | (ms-areas) URL de ms-reportes — default `http://localhost:8081` |
 
 ### 4. Configurar el frontend
 
 Editar [`src/environments/environment.ts`](frontend/src/environments/environment.ts)
-(y `environment.prod.ts` para el build de producción) con:
+(y `environment.prod.ts`) con:
 
+- `demo` → `false` para usar el login real de Azure.
 - `azureAd.tenantId` → Tenant ID
-- `azureAd.clientId` → Client ID de `pedidos360-spa`
+- `azureAd.clientId` → Client ID de `areas-verdes-spa`
 - `azureAd.apiScope` → `api://<api-client-id>/AreasVerdes.ReadWrite`
-- `apiBaseUrl` → URL del backend (local: `http://localhost:8080/api`; en AWS: la
-  URL del API Gateway)
+- `apiBaseUrl` → URL del **API Gateway** (que enruta a ambos microservicios).
 
-Ningún valor de estos es secreto (son identificadores públicos de una app pública/SPA
-con PKCE, no un client secret), pero igual se mantienen fuera del código de los
-componentes para poder cambiarlos por ambiente.
+Ningún valor es secreto (son IDs públicos de una SPA con PKCE), pero se mantienen fuera
+del código para cambiarlos por ambiente.
 
 ## Endpoints
 
+**ms-reportes** (`/api/reportes`)
+
 | Método | Ruta | Rol | Descripción |
 |---|---|---|---|
-| POST | `/api/reportes` | Admin, Ciudadano | Crea un reporte (el ciudadano se resuelve por email del token) |
+| POST | `/api/reportes` | Admin, Ciudadano | Crea un reporte (valida el área en ms-areas) |
 | GET | `/api/reportes/mios` | Admin, Ciudadano | Reportes del usuario autenticado |
 | GET | `/api/reportes` | Admin | Todos los reportes |
 | PATCH | `/api/reportes/{id}/estado` | Admin | Cambia el estado de un reporte |
-| GET | `/api/areas-verdes` | Admin, Ciudadano | Listado de áreas verdes |
+| PATCH | `/api/reportes/estado` | Admin | Cambio de estado en lote (idempotente, lo usa ms-areas) |
+
+**ms-areas** (`/api/areas-verdes`, `/api/mantenimientos`)
+
+| Método | Ruta | Rol | Descripción |
+|---|---|---|---|
+| GET | `/api/areas-verdes` | Admin, Ciudadano | Áreas (el Ciudadano no ve las `INACTIVA`) |
 | POST | `/api/areas-verdes` | Admin | Crea un área verde |
 | PUT | `/api/areas-verdes/{id}` | Admin | Edita un área verde |
-| POST | `/api/mantenimientos` | Admin | Programa un mantenimiento (asocia reportes pendientes) |
+| PATCH | `/api/areas-verdes/{id}/deshabilitar` | Admin | Deshabilita un área (RF06) |
+| PATCH | `/api/areas-verdes/{id}/habilitar` | Admin | Reactiva un área |
+| POST | `/api/mantenimientos` | Admin | Programa un mantenimiento (marca reportes en ms-reportes) |
 | GET | `/api/mantenimientos` | Admin | Lista mantenimientos |
-| PATCH | `/api/mantenimientos/{id}/estado` | Admin | Cambia el estado (al completar, resuelve los reportes y reactiva el área) |
-| GET | `/api/health` | público | Health check para el API Gateway |
+| PATCH | `/api/mantenimientos/{id}/estado` | Admin | Al completar, resuelve reportes y reactiva el área |
 
-## Despliegue en AWS (Academy Learner Lab)
+Ambos exponen `GET /api/health` (público) para el health check del API Gateway.
 
-Flujo: **Frontend (Angular build estático)** → **API Gateway** (valida/enruta) →
-**EC2** (backend Spring Boot) → **RDS** (Postgres).
+## Despliegue en la nube
 
-1. **RDS**: crear instancia Postgres, anotar host/puerto/nombre de BD. Security
-   group debe permitir conexión entrante desde el security group de la EC2.
-2. **EC2**: instancia Amazon Linux, instalar Java 17. Copiar el jar
-   (`mvn clean package` genera `target/pedidos360-backend-0.0.1-SNAPSHOT.jar`) y
-   correrlo con las variables de entorno de la sección anterior y `APP_PROFILE=prod`:
+Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
+**ms-areas** y **ms-reportes** (EC2) → **Azure Database for PostgreSQL**.
+
+1. **Base de datos — Azure Database for PostgreSQL (Flexible Server)**: crear el
+   servidor (cuenta *Azure for Students*), anotar `host`
+   (`<nombre>.postgres.database.azure.com`), puerto (`5432`), BD, usuario y contraseña.
+   En *Networking* habilitar el acceso desde el backend (regla de firewall). Azure
+   **exige SSL** — el backend ya aplica `sslmode=require`. Cada microservicio usa su
+   propia BD/esquema. Estos valores van en `DB_*` con `APP_PROFILE=prod`.
+2. **Compute (EC2)**: instalar Java 17. Empaquetar cada servicio con `mvn clean package`
+   (genera `ms-areas/target/ms-areas-0.0.1-SNAPSHOT.jar` y
+   `ms-reportes/target/ms-reportes-0.0.1-SNAPSHOT.jar`) y correrlos con sus variables de
+   entorno y `APP_PROFILE=prod`:
    ```bash
-   java -jar pedidos360-backend-0.0.1-SNAPSHOT.jar
+   java -jar ms-reportes-0.0.1-SNAPSHOT.jar   # 8081
+   java -jar ms-areas-0.0.1-SNAPSHOT.jar      # 8082
    ```
-   (para que sobreviva al cierre de sesión, usar `nohup ... &` o un servicio systemd).
-   El backend **no debe** quedar expuesto directamente a Internet — el security
-   group de la EC2 solo permite tráfico desde el API Gateway / VPC Link.
-3. **API Gateway**: crear una API (HTTP API alcanza) con una integración a la
-   EC2 (vía VPC Link si la EC2 no tiene IP pública, o HTTP proxy directo a la IP
-   privada/pública según cómo esté armado el Lab). Todas las rutas `/api/*`
-   redirigen al backend. El endpoint público del API Gateway es el que va en
-   `apiBaseUrl` del frontend.
-4. **Frontend**: `npm run build` (usa `environment.prod.ts` vía file replacement)
-   y subir el contenido de `dist/frontend/browser` a S3 + CloudFront, o a la misma
-   EC2 sirviéndolo con nginx — lo que sea más simple para el Lab.
+   (usar `nohup ... &` o systemd). Los microservicios **no** se exponen directamente a
+   Internet: solo aceptan tráfico desde el API Gateway / VPC Link (RNF12).
+3. **API Gateway**: crear una API (HTTP API) que enrute por prefijo:
+   - `/api/reportes/**` → ms-reportes (8081)
+   - `/api/areas-verdes/**` y `/api/mantenimientos/**` → ms-areas (8082)
+
+   El endpoint público del API Gateway es el que va en `apiBaseUrl` del frontend.
+4. **Frontend**: `npm run build` (usa `environment.prod.ts`) y subir
+   `dist/frontend/browser` a S3 + CloudFront o servirlo con nginx.
 
 ## Tests
 
 ```bash
-cd pedidos360/backend && mvn test    # JUnit: lógica de negocio + 401/403/200
-cd pedidos360/frontend && npm test   # Karma/Jasmine
+cd ms-reportes && mvn test   # JUnit: 401/403/200 + lógica de reportes
+cd ms-areas    && mvn test   # JUnit: reglas de mantenimiento + llamada cross-service
+cd frontend    && npm test   # Karma/Jasmine
 ```
