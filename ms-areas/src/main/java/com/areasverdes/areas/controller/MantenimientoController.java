@@ -13,7 +13,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/mantenimientos")
-@PreAuthorize("hasAuthority('ROLE_Admin')")
+@PreAuthorize("hasAuthority('ROLE_ADMIN')")
 public class MantenimientoController {
 
     private final MantenimientoService mantenimientoService;

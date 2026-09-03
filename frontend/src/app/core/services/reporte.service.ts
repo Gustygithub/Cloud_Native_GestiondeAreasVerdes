@@ -8,12 +8,12 @@ import { AuthService } from './auth.service';
 
 /**
  * El MsalInterceptor (registrado en app.config.ts) adjunta el Bearer token
- * automáticamente a cada request cuya URL empiece con environment.apiBaseUrl.
+ * automáticamente a cada request cuya URL empiece con environment.reportesApiBaseUrl.
  * En modo demo (environment.demo) se usa un almacén en memoria en vez del backend.
  */
 @Injectable({ providedIn: 'root' })
 export class ReporteService {
-  private readonly baseUrl = environment.apiBaseUrl;
+  private readonly baseUrl = environment.reportesApiBaseUrl;
   private readonly demo = environment.demo === true;
 
   constructor(

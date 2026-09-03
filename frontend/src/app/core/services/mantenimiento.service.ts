@@ -8,7 +8,7 @@ import { DemoStoreService } from '../demo/demo-store.service';
 /** Todos los endpoints de /mantenimientos son exclusivos de Admin (ver MantenimientoController). */
 @Injectable({ providedIn: 'root' })
 export class MantenimientoService {
-  private readonly baseUrl = environment.apiBaseUrl;
+  private readonly baseUrl = environment.areasApiBaseUrl;
   private readonly demo = environment.demo === true;
 
   constructor(private http: HttpClient, private store: DemoStoreService) {}
