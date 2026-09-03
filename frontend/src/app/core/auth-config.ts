@@ -33,7 +33,6 @@ export function MSALInstanceFactory(): PublicClientApplication {
 
 /**
  * MsalGuard: protege rutas privadas exigiendo sesión iniciada.
- * interactionType Redirect evita problemas de popup bloqueado en navegadores.
  */
 export function MSALGuardConfigFactory(): MsalGuardConfiguration {
   return {
@@ -45,14 +44,23 @@ export function MSALGuardConfigFactory(): MsalGuardConfiguration {
 }
 
 /**
- * MsalInterceptor: adjunta automáticamente el access token como Bearer en cada
- * llamada HTTP cuya URL matchee una entrada de este mapa.
+ * MsalInterceptor: adjunta automáticamente el access token como Bearer
+ * en las llamadas HTTP dirigidas a cualquiera de los microservicios protegidos.
  */
 export function MSALInterceptorConfigFactory(): MsalInterceptorConfiguration {
   const protectedResourceMap = new Map<string, Array<string>>();
-  // MSAL hace match por prefijo: cualquier request cuya URL empiece con apiBaseUrl
-  // recibe el Bearer token automáticamente.
-  protectedResourceMap.set(environment.apiBaseUrl, [environment.azureAd.apiScope]);
+
+  // ms-areas
+  protectedResourceMap.set(
+    environment.areasApiBaseUrl,
+    [environment.azureAd.apiScope]
+  );
+
+  // ms-reportes
+  protectedResourceMap.set(
+    environment.reportesApiBaseUrl,
+    [environment.azureAd.apiScope]
+  );
 
   return {
     interactionType: InteractionType.Redirect,

@@ -14,7 +14,9 @@ export class AuthService {
 
   /* ============ LOGIN REAL (Azure AD / MSAL) ============ */
   login(): void {
-    this.msalService.loginRedirect();
+    this.msalService.loginRedirect({
+      scopes: [environment.azureAd.apiScope]
+    });
   }
 
   logout(): void {

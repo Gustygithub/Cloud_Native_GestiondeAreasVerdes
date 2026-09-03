@@ -5,7 +5,12 @@
 export const environment = {
   production: true,
   demo: false,
-  apiBaseUrl: 'https://CHANGE_ME.execute-api.us-east-1.amazonaws.com/api',
+
+  // Microservicios de producción.
+  // Reemplazar estos valores durante el despliegue/CI-CD.
+  areasApiBaseUrl: 'https://CHANGE_ME-areas.example.com/api',
+  reportesApiBaseUrl: 'https://CHANGE_ME-reportes.example.com/api',
+
   azureAd: {
     clientId: 'CHANGE_ME-spa-client-id',
     tenantId: 'CHANGE_ME-tenant-id',

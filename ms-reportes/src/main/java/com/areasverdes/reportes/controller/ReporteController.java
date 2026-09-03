@@ -26,32 +26,32 @@ public class ReporteController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyAuthority('ROLE_Admin', 'ROLE_Ciudadano')")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_USER')")
     public ReporteResponse crear(@Valid @RequestBody ReporteRequest request, @AuthenticationPrincipal Jwt jwt) {
         return ReporteResponse.from(reporteService.crearReporte(request, extraerEmail(jwt), extraerNombre(jwt)));
     }
 
     /** El ciudadano ve solo sus propios reportes (filtra por el email del token, no por un id manipulable). */
     @GetMapping("/mios")
-    @PreAuthorize("hasAnyAuthority('ROLE_Admin', 'ROLE_Ciudadano')")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_USER')")
     public List<ReporteResponse> misReportes(@AuthenticationPrincipal Jwt jwt) {
         return reporteService.listarPorCiudadano(extraerEmail(jwt)).stream().map(ReporteResponse::from).toList();
     }
 
     @GetMapping
-    @PreAuthorize("hasAuthority('ROLE_Admin')")
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     public List<ReporteResponse> listarTodos() {
         return reporteService.listarTodos().stream().map(ReporteResponse::from).toList();
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('ROLE_Admin', 'ROLE_Ciudadano')")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_USER')")
     public ReporteResponse obtener(@PathVariable Long id) {
         return ReporteResponse.from(reporteService.obtenerReporte(id));
     }
 
     @PatchMapping("/{id}/estado")
-    @PreAuthorize("hasAuthority('ROLE_Admin')")
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     public ReporteResponse actualizarEstado(@PathVariable Long id, @Valid @RequestBody EstadoReporteUpdateRequest request) {
         return ReporteResponse.from(reporteService.actualizarEstado(id, request.getEstado()));
     }
@@ -61,7 +61,7 @@ public class ReporteController {
      * programar/completar un mantenimiento. Solo Admin (se llama con el token del Admin).
      */
     @PatchMapping("/estado")
-    @PreAuthorize("hasAuthority('ROLE_Admin')")
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     public List<ReporteResponse> cambiarEstadoLote(@Valid @RequestBody EstadoReportesLoteRequest request) {
         return reporteService
                 .cambiarEstadoLote(request.getReporteIds(), request.getEstado(), request.getMantenimientoId())
