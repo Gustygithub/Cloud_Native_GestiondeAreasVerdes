@@ -8,7 +8,7 @@ import { AuthService } from './auth.service';
 
 @Injectable({ providedIn: 'root' })
 export class AreaVerdeService {
-  private readonly baseUrl = environment.apiBaseUrl;
+  private readonly baseUrl = environment.areasApiBaseUrl;
   private readonly demo = environment.demo === true;
 
   constructor(
