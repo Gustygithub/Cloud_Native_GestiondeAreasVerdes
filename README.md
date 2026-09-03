@@ -5,9 +5,7 @@ Proyecto del Parcial I (DSY1107 — Desarrollo Cloud Native I). Sistema de gesti
 frontend **Angular** + **dos microservicios** Spring Boot, autenticación vía Azure AD
 (Microsoft Entra ID) con **MSAL**, protegidos con **API Gateway**, y despliegue en la nube.
 
-> Nota: los paquetes Java conservan la raíz `com.pedidos360` (del scaffold inicial):
-> `com.pedidos360.areas` y `com.pedidos360.reportes`. Es solo el nombre técnico interno;
-> el dominio de negocio real es el de áreas verdes descrito abajo.
+> Paquetes Java: `com.areasverdes.areas` (ms-areas) y `com.areasverdes.reportes` (ms-reportes).
 
 ## Estructura
 
@@ -33,9 +31,9 @@ validan el mismo JWT de Azure AD:
 dos referencias por ID (no relaciones JPA) resueltas con llamadas HTTP resilientes:
 
 - Al **crear un reporte**, ms-reportes llama a ms-areas para validar que el área existe
-  y guardar su nombre como snapshot ([`AreasClient`](ms-reportes/src/main/java/com/pedidos360/reportes/client/AreasClient.java)).
+  y guardar su nombre como snapshot ([`AreasClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasClient.java)).
 - Al **programar/completar un mantenimiento**, ms-areas llama a ms-reportes para cambiar
-  el estado de los reportes asociados ([`ReportesClient`](ms-areas/src/main/java/com/pedidos360/areas/client/ReportesClient.java)),
+  el estado de los reportes asociados ([`ReportesClient`](ms-areas/src/main/java/com/areasverdes/areas/client/ReportesClient.java)),
   usando un **endpoint idempotente** (`PATCH /api/reportes/estado`).
 
 **Robustez de esas llamadas (Resilience4j):**
