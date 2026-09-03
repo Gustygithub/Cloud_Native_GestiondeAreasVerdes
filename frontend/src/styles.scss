@@ -5,26 +5,28 @@
    ============================================================ */
 
 :root {
-  /* Paleta verde */
-  --green-900: #14432a;
-  --green-800: #1c5c39;
-  --green-700: #237a49;
-  --green-600: #2e9e5b;
-  --green-500: #3fb96e;
-  --green-400: #63cd88;
-  --green-300: #9fe3b4;
-  --green-200: #c9f0d5;
-  --green-100: #e7f8ec;
-  --lime: #b8e938;
-  --lime-dark: #93c516;
+  /* Paleta "Accessible & Ethical" (navy + azul de alto contraste, WCAG).
+     Se conservan los nombres --green-* para no tocar los componentes; los valores
+     ahora son la escala azul institucional. */
+  --green-900: #0f172a; /* navy — títulos, marca */
+  --green-800: #1e293b;
+  --green-700: #075985; /* azul profundo — enlaces */
+  --green-600: #0369a1; /* azul acento / primario */
+  --green-500: #0284c7;
+  --green-400: #38bdf8;
+  --green-300: #7dd3fc;
+  --green-200: #bae6fd;
+  --green-100: #e0f2fe; /* tinte azul claro — chips, botones ghost */
+  --lime: #0369a1;      /* CTA = azul acento (con texto blanco) */
+  --lime-dark: #075985;
 
   /* Neutros */
-  --ink: #12281c;
-  --muted: #5f7268;
-  --line: #e2ebe5;
-  --bg: #f2f7f3;
+  --ink: #020617;
+  --muted: #475569;
+  --line: #e2e8f0;
+  --bg: #f8fafc;
   --surface: #ffffff;
-  --surface-2: #f7fbf8;
+  --surface-2: #f1f5f9;
 
   /* Estados */
   --st-pendiente: #f0a03c;
@@ -42,15 +44,15 @@
   --radius: 16px;
   --radius-sm: 10px;
   --radius-lg: 24px;
-  --shadow-sm: 0 2px 8px rgba(20, 67, 42, 0.06);
-  --shadow: 0 10px 30px rgba(20, 67, 42, 0.10);
-  --shadow-lg: 0 20px 45px rgba(20, 67, 42, 0.16);
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --shadow: 0 10px 30px rgba(15, 23, 42, 0.10);
+  --shadow-lg: 0 20px 45px rgba(15, 23, 42, 0.16);
 
-  --gradient: linear-gradient(150deg, var(--green-500) 0%, var(--green-700) 100%);
-  --gradient-soft: linear-gradient(150deg, var(--green-400) 0%, var(--green-600) 100%);
+  --gradient: linear-gradient(150deg, var(--green-600) 0%, var(--green-900) 100%);
+  --gradient-soft: linear-gradient(150deg, var(--green-500) 0%, var(--green-700) 100%);
 
-  --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-head: 'Poppins', var(--font-body);
+  --font-body: 'Atkinson Hyperlegible', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-head: 'Atkinson Hyperlegible', var(--font-body);
 }
 
 * { box-sizing: border-box; }
@@ -102,14 +104,14 @@ a:hover { color: var(--green-800); }
 .btn-primary {
   background: var(--gradient);
   color: #fff;
-  box-shadow: 0 8px 20px rgba(46, 158, 91, 0.30);
+  box-shadow: 0 8px 20px rgba(3, 105, 161, 0.30);
 }
-.btn-primary:hover { box-shadow: 0 12px 26px rgba(46, 158, 91, 0.42); color: #fff; }
+.btn-primary:hover { box-shadow: 0 12px 26px rgba(3, 105, 161, 0.42); color: #fff; }
 
 .btn-lime {
   background: var(--lime);
-  color: var(--green-900);
-  box-shadow: 0 8px 20px rgba(147, 197, 22, 0.35);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(3, 105, 161, 0.30);
 }
 .btn-lime:hover { background: var(--lime-dark); }
 
@@ -240,3 +242,24 @@ table.data .empty { text-align: center; color: var(--muted); padding: 2rem; font
 }
 .muted { color: var(--muted); }
 .loading { color: var(--muted); display: flex; align-items: center; gap: .6rem; padding: 1rem 0; }
+
+/* ---------- Accesibilidad (estilo "Accessible & Ethical") ---------- */
+/* Foco visible para navegación por teclado (nunca se quita el outline). */
+*:focus-visible {
+  outline: 3px solid var(--green-600);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Cursor de mano en todo lo clickeable. */
+button:not(:disabled), [role="button"], a, label.check-item, summary {
+  cursor: pointer;
+}
+/* Respeta la preferencia de menos movimiento del sistema. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
