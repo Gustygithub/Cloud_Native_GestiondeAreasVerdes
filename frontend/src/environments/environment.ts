@@ -16,6 +16,12 @@ export const environment = {
   azureAd: {
     clientId: '6200423c-0411-4fa5-9c11-cdf38959e059',
     tenantId: '5e8879be-9f66-466a-8706-2a4acaa1d3b4',
+
+    // Este tenant es Microsoft Entra External ID (CIAM), no workforce.
+    // Sus cuentas locales SOLO pueden autenticarse en ciamlogin.com;
+    // login.microsoftonline.com devuelve AADSTS500208 para ellas.
+    ciamDomain: 'cristiancloudnative.ciamlogin.com',
+
     redirectUri: 'http://localhost:4200',
     postLogoutRedirectUri: 'http://localhost:4200',
 

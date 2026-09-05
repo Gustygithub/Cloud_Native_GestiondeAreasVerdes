@@ -4,18 +4,31 @@
 // secretas porque una SPA no las necesita (PKCE), solo IDs públicos.
 export const environment = {
   production: true,
+
+  // En producción siempre login real contra Entra: nunca el login simulado.
   demo: false,
 
   // Microservicios de producción.
-  // Reemplazar estos valores durante el despliegue/CI-CD.
-  areasApiBaseUrl: 'https://CHANGE_ME-areas.example.com/api',
-  reportesApiBaseUrl: 'https://CHANGE_ME-reportes.example.com/api',
+  // AJUSTAR AL DESPLEGAR: reemplazar por el endpoint público del API Gateway
+  // (o por las URLs reales de cada microservicio) antes de hacer `npm run build`.
+  areasApiBaseUrl: 'https://REEMPLAZAR-areas.example.com/api',
+  reportesApiBaseUrl: 'https://REEMPLAZAR-reportes.example.com/api',
 
   azureAd: {
-    clientId: 'CHANGE_ME-spa-client-id',
-    tenantId: 'CHANGE_ME-tenant-id',
-    redirectUri: 'https://CHANGE_ME.example.com',
-    postLogoutRedirectUri: 'https://CHANGE_ME.example.com',
-    apiScope: 'api://CHANGE_ME-api-client-id/AreasVerdes.ReadWrite'
+    clientId: '6200423c-0411-4fa5-9c11-cdf38959e059',
+    tenantId: '5e8879be-9f66-466a-8706-2a4acaa1d3b4',
+
+    // Este tenant es Microsoft Entra External ID (CIAM), no workforce.
+    // Sus cuentas locales SOLO pueden autenticarse en ciamlogin.com;
+    // login.microsoftonline.com devuelve AADSTS500208 para ellas.
+    ciamDomain: 'cristiancloudnative.ciamlogin.com',
+
+    // AJUSTAR AL DESPLEGAR: dominio real del frontend. Ambos valores deben quedar
+    // registrados como redirect URI (plataforma SPA) en el App Registration del frontend.
+    redirectUri: 'https://REEMPLAZAR.example.com',
+    postLogoutRedirectUri: 'https://REEMPLAZAR.example.com',
+
+    // Scope expuesto por la API (App Registration del backend).
+    apiScope: 'api://40ef3baa-b1f3-4edb-873f-2e39d821fa62/access_as_user'
   }
 };

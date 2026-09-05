@@ -89,20 +89,22 @@ el área vuelve a `ACTIVA` y sus reportes asociados pasan a `RESUELTO`. Un área
 ## Cómo correrlo local
 
 Cada microservicio levanta por defecto con perfil `local` (H2 en memoria, sin BD real),
-pero **sí necesita un tenant real de Azure AD** para crear el `JwtDecoder` al bootear.
+pero **sí necesita un tenant real de Entra** para crear el `JwtDecoder` al bootear: al
+arrancar descarga `<issuer>/.well-known/openid-configuration`, así que un issuer mal
+escrito hace fallar el arranque (no el primer request).
 Levantá los dos backends (en dos terminales) y el frontend:
 
 ```bash
 # Terminal 1 — ms-reportes (puerto 8081)
 cd ms-reportes
-export AZURE_TENANT_ID=<tenant-id-real>
-export AZURE_API_CLIENT_ID=<client-id-de-la-app-API>
+export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
+export AZURE_API_CLIENT_ID=40ef3baa-b1f3-4edb-873f-2e39d821fa62
 mvn spring-boot:run
 
 # Terminal 2 — ms-areas (puerto 8082)
 cd ms-areas
-export AZURE_TENANT_ID=<tenant-id-real>
-export AZURE_API_CLIENT_ID=<client-id-de-la-app-API>
+export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
+export AZURE_API_CLIENT_ID=40ef3baa-b1f3-4edb-873f-2e39d821fa62
 mvn spring-boot:run
 
 # Terminal 3 — frontend
@@ -120,38 +122,104 @@ El frontend trae un **modo demo** (`demo: true` en `environment.ts`): login loca
 simulado (Ciudadano / Admin) y datos en memoria, para navegar toda la app sin Azure ni
 backend. Para usar el login real y los microservicios, poné `demo: false`.
 
-## Configurar Azure AD (obligatorio para el flujo end-to-end)
+## Autenticación con Microsoft Entra External ID (CIAM)
 
-Necesitás **dos App Registrations** en el mismo tenant. **Una sola API** alcanza para
-los dos microservicios: ambos validan el mismo token (mismo tenant y misma audiencia).
+Toda la seguridad del sistema se apoya en un único tenant de **Microsoft Entra External
+ID**. Esta sección explica cómo reproducir la configuración desde cero.
 
-### 1. App Registration de la API
+### Por qué `ciamlogin.com` y no `login.microsoftonline.com`
 
-1. Azure Portal → Microsoft Entra ID → App registrations → New registration.
-   Nombre: `areas-verdes-api`. Sin redirect URI.
-2. **Expose an API** → Set Application ID URI (`api://<api-client-id>`) → Add a scope,
-   ej. `AreasVerdes.ReadWrite`.
-3. **App roles** → `Admin` y `Ciudadano` (allowed member types: Users/Groups). Es lo
-   que llega como claim `roles` en el token.
-4. Anotar: **Tenant ID**, **Client ID de la API**.
+El tenant **no es un tenant workforce** (el de una organización, con cuentas
+corporativas), sino un tenant de **External ID / CIAM**, pensado para usuarios externos
+con cuentas locales creadas dentro del propio tenant. Los dos tipos usan endpoints
+distintos:
 
-### 2. App Registration de la SPA (frontend)
+| | Host de autoridad | Issuer de los tokens |
+|---|---|---|
+| Workforce | `login.microsoftonline.com/<tenantId>` | `https://login.microsoftonline.com/<tenantId>/v2.0` |
+| **External ID (este proyecto)** | `<nombre-tenant>.ciamlogin.com/<tenantId>` | `https://<tenantId>.ciamlogin.com/<tenantId>/v2.0` |
 
-1. New registration. Nombre: `areas-verdes-spa`.
-   Platform: **Single-page application**, redirect URI `http://localhost:4200`.
-2. **API permissions** → `areas-verdes-api` → scope `AreasVerdes.ReadWrite`.
-3. **Enterprise applications** → `areas-verdes-spa` → Users and groups → asignar
-   usuarios de prueba con rol `Admin` o `Ciudadano`.
-4. Anotar: **Client ID de la SPA**.
+Si se apunta a `login.microsoftonline.com`, una **cuenta local** del tenant falla con
+**`AADSTS500208`** ("The domain is not a valid login domain for the account type"): ese
+endpoint solo sabe autenticar cuentas workforce y cuentas Microsoft, no las cuentas
+locales de un tenant CIAM.
 
-### 3. Configurar los microservicios
+Dos detalles que se prestan a confusión:
 
-Las **mismas** variables de entorno van en **los dos** servicios (ver los
-`application.yml`):
+- La **autoridad** del frontend usa el **nombre** del tenant como subdominio
+  (`cristiancloudnative.ciamlogin.com`), pero el **issuer** que aparece dentro del token
+  usa el **GUID** del tenant como subdominio
+  (`https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0`).
+  Son valores distintos y ambos son necesarios; el backend debe validar **el segundo**.
+- MSAL solo confía en `login.microsoftonline.com` por defecto, así que el dominio CIAM
+  hay que declararlo en **`knownAuthorities`** o rechaza la petición antes de enviarla.
+
+Por eso el backend recibe el issuer **completo** por variable de entorno
+(`AZURE_ISSUER_URI`) en vez de armarlo concatenando un host fijo con el tenant ID.
+
+### Los dos App Registrations
+
+Hacen falta **dos** registros en el mismo tenant, con responsabilidades distintas:
+
+| | `areas-verdes-spa` (frontend) | `areas-verdes-api` (backend) |
+|---|---|---|
+| Client ID | `6200423c-0411-4fa5-9c11-cdf38959e059` | `40ef3baa-b1f3-4edb-873f-2e39d821fa62` |
+| Plataforma | Single-page application, redirect URI `http://localhost:4200` | Sin redirect URI |
+| Para qué sirve | Identifica a la app que **pide** los tokens | Identifica al recurso que se **protege** |
+| Token que le corresponde | **ID token**: quién es el usuario (nombre, email, `roles`). Lo consume el propio Angular para pintar la UI y decidir qué menús mostrar. | **Access token**: permiso para llamar a la API. Viaja como `Authorization: Bearer` y es el único que validan los microservicios. |
+
+**Un solo registro de API alcanza para los dos microservicios**: ambos validan el mismo
+issuer y la misma audiencia, así que comparten el mismo access token.
+
+Configuración mínima de cada uno:
+
+1. **`areas-verdes-api`** → *Expose an API* → Application ID URI `api://40ef3baa-b1f3-4edb-873f-2e39d821fa62`
+   → *Add a scope*: `access_as_user`. El scope completo que pide el frontend queda
+   `api://40ef3baa-b1f3-4edb-873f-2e39d821fa62/access_as_user`.
+2. **`areas-verdes-spa`** → *Authentication* → plataforma **Single-page application**,
+   redirect URI `http://localhost:4200` → *API permissions* → `areas-verdes-api` →
+   `access_as_user` (y *Grant admin consent*).
+
+> El ID token nunca sirve para llamar a la API: su `aud` es el client ID de la SPA, y el
+> `AudienceValidator` del backend espera el client ID de la API. Si el backend devuelve
+> 401 con "audiencia inválida", casi siempre es que se mandó el ID token en vez del
+> access token.
+
+### App Roles: el valor tiene que coincidir en cuatro lugares
+
+Los roles son **`Admin`** y **`Ciudadano`**, y **distinguen mayúsculas**. Hay que
+crearlos (*App roles* → *Create app role*, allowed member types: Users/Groups) y
+asignarlos a los usuarios (*Enterprise applications* → la app → *Users and groups*) en
+**los dos App Registrations**:
+
+- en **`areas-verdes-spa`**, para que el rol aparezca en el **ID token** y el frontend
+  pueda ocultar/mostrar las vistas de administración;
+- en **`areas-verdes-api`**, para que el rol aparezca en el **access token** y
+  `@PreAuthorize` pueda autorizar la llamada.
+
+Si el rol se define solo en uno de los dos, se produce el síntoma más típico: la UI se ve
+completa pero el backend responde **403**, o al revés.
+
+El string `Admin` / `Ciudadano` debe ser **idéntico** en estos cuatro lugares:
+
+| # | Dónde | Valor |
+|---|---|---|
+| 1 | App role de `areas-verdes-spa` (portal) | `Admin` / `Ciudadano` |
+| 2 | App role de `areas-verdes-api` (portal) | `Admin` / `Ciudadano` |
+| 3 | `@PreAuthorize` en los controllers | `hasAuthority('ROLE_Admin')` |
+| 4 | Guards y `*ngIf` del frontend | `hasRole('Admin')` |
+
+El prefijo `ROLE_` no viene de Azure: lo agrega `AzureAdJwtAuthenticationConverter` al
+leer el claim `roles` (`Admin` → autoridad `ROLE_Admin`). Por eso en el portal se escribe
+`Admin` a secas y en Spring se escribe `ROLE_Admin`.
+
+### Variables de entorno de los microservicios
+
+Las **mismas** variables van en **los dos** servicios (ver los `application.yml`):
 
 | Variable | Valor |
 |---|---|
-| `AZURE_TENANT_ID` | Tenant ID de Azure AD |
+| `AZURE_ISSUER_URI` | Issuer completo del tenant CIAM: `https://<tenantId>.ciamlogin.com/<tenantId>/v2.0` |
 | `AZURE_API_CLIENT_ID` | Client ID de `areas-verdes-api` (se valida como `aud` del token) |
 | `APP_PROFILE` | `local` (default, H2) o `prod` (Azure Database for PostgreSQL) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Solo si `APP_PROFILE=prod` |
@@ -159,19 +227,56 @@ Las **mismas** variables de entorno van en **los dos** servicios (ver los
 | `MS_AREAS_URL` | (ms-reportes) URL de ms-areas — default `http://localhost:8082` |
 | `MS_REPORTES_URL` | (ms-areas) URL de ms-reportes — default `http://localhost:8081` |
 
-### 4. Configurar el frontend
+Ejemplo con los valores reales de este proyecto:
 
-Editar [`src/environments/environment.ts`](frontend/src/environments/environment.ts)
-(y `environment.prod.ts`) con:
+```bash
+export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
+export AZURE_API_CLIENT_ID=40ef3baa-b1f3-4edb-873f-2e39d821fa62
 
-- `demo` → `false` para usar el login real de Azure.
-- `azureAd.tenantId` → Tenant ID
+cd ms-reportes && mvn spring-boot:run   # 8081
+cd ms-areas    && mvn spring-boot:run   # 8082
+```
+
+Si falta `AZURE_ISSUER_URI`, el servicio no arranca y lanza un `IllegalStateException`
+explícito en vez de aceptar tokens sin validar.
+
+### Configurar el frontend
+
+En [`src/environments/environment.ts`](frontend/src/environments/environment.ts) (y su
+equivalente `environment.prod.ts`):
+
+- `demo` → `false` para usar el login real de Entra.
+- `azureAd.tenantId` → `5e8879be-9f66-466a-8706-2a4acaa1d3b4`
 - `azureAd.clientId` → Client ID de `areas-verdes-spa`
-- `azureAd.apiScope` → `api://<api-client-id>/AreasVerdes.ReadWrite`
-- `apiBaseUrl` → URL del **API Gateway** (que enruta a ambos microservicios).
+- `azureAd.ciamDomain` → `cristiancloudnative.ciamlogin.com`
+- `azureAd.apiScope` → `api://40ef3baa-b1f3-4edb-873f-2e39d821fa62/access_as_user`
+- `areasApiBaseUrl` / `reportesApiBaseUrl` → URLs de los microservicios (o del API Gateway).
 
 Ningún valor es secreto (son IDs públicos de una SPA con PKCE), pero se mantienen fuera
 del código para cambiarlos por ambiente.
+
+### Cómo verificar que quedó bien
+
+1. Levantar todo y **iniciar sesión** con un usuario del tenant que tenga rol asignado.
+2. En el navegador, DevTools → *Application* → *Local Storage* → buscar la entrada de
+   MSAL cuyo `credentialType` es `AccessToken` y copiar su campo `secret`.
+   (También sirve la pestaña *Network*: el header `Authorization: Bearer <token>` de
+   cualquier llamada a `/api/...`.)
+3. Pegar el token en **<https://jwt.ms>** y revisar el payload:
+
+| Claim | Debe valer | Si está mal |
+|---|---|---|
+| `iss` | `https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0` | No coincide con `AZURE_ISSUER_URI` → **401**. Ojo con el subdominio GUID vs. nombre del tenant. |
+| `aud` | `40ef3baa-b1f3-4edb-873f-2e39d821fa62` | Si trae el client ID de la SPA, se copió el **ID token** y no el access token → **401**. |
+| `roles` | `["Admin"]` o `["Ciudadano"]` | Si no aparece, el App Role no está creado o no está asignado al usuario en `areas-verdes-api` → **403**. |
+| `scp` | `access_as_user` | Si falta, el frontend no pidió el scope de la API. |
+
+Un chequeo rápido sin navegador, ya con el token en mano:
+
+```bash
+curl -i http://localhost:8081/api/reportes -H "Authorization: Bearer <access-token>"
+# 200 con rol Admin · 403 con rol Ciudadano · 401 sin token o con token inválido
+```
 
 ## Endpoints
 

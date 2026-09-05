@@ -16,12 +16,33 @@ import { routes } from './app.routes';
 import { MSALGuardConfigFactory, MSALInstanceFactory, MSALInterceptorConfigFactory } from './core/auth-config';
 
 /**
- * msal-browser v3 exige llamar a initialize() antes de cualquier otra operación
- * (login, adquisición de token, etc). MsalModule.forRoot lo hacía por debajo;
- * en standalone bootstrap hay que registrarlo a mano como APP_INITIALIZER.
+ * Arranque de MSAL en bootstrap standalone. Tres responsabilidades, en este orden:
+ *
+ * 1. initialize(): msal-browser v3 lo exige antes de cualquier otra operación.
+ * 2. handleRedirectPromise(): procesa el "#code=..." que Azure devuelve al volver
+ *    del login, lo canjea por tokens y guarda la cuenta en caché. Sin esto la
+ *    sesión se pierde silenciosamente en cada redirect (getAllAccounts() = []).
+ *    En el patrón NgModule lo hacía MsalRedirectComponent; acá va a mano.
+ * 3. setActiveAccount(): deja la cuenta como activa, que es lo que leen
+ *    AuthService.account y el MsalInterceptor al pedir tokens.
+ *
+ * El APP_INITIALIZER espera esta promesa, así que ningún guard corre antes de
+ * que la sesión esté resuelta.
  */
 export function initializeMsal(instance: IPublicClientApplication) {
-  return () => instance.initialize();
+  return async () => {
+    await instance.initialize();
+
+    const result = await instance.handleRedirectPromise();
+
+    if (result?.account) {
+      // Venimos de un login recién completado.
+      instance.setActiveAccount(result.account);
+    } else if (!instance.getActiveAccount() && instance.getAllAccounts().length > 0) {
+      // Recarga normal: ya había sesión en caché, solo falta marcarla activa.
+      instance.setActiveAccount(instance.getAllAccounts()[0]);
+    }
+  };
 }
 
 export const appConfig: ApplicationConfig = {
