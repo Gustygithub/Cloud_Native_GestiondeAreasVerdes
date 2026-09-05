@@ -3,19 +3,34 @@ import {
   MsalGuardConfiguration,
   MsalInterceptorConfiguration
 } from '@azure/msal-angular';
+
 import { environment } from '../../environments/environment';
 
 /**
- * Instancia de MSAL para Azure AD (Microsoft Entra ID).
- * authority: v2 endpoint del tenant específico -> Spring Boot valida ese mismo issuer.
+ * Instancia de MSAL para Microsoft Entra External ID (CIAM).
+ *
+ * authority: apunta a ciamlogin.com, no a login.microsoftonline.com. Este tenant
+ *   es de tipo External ID y sus cuentas locales no pueden autenticarse en el
+ *   endpoint workforce (AADSTS500208).
+ * knownAuthorities: obligatorio. MSAL solo confía en login.microsoftonline.com
+ *   por defecto; sin declarar este dominio aquí, rechaza la petición antes de
+ *   enviarla.
+ *
+ * El issuer resultante es https://<tenantId>.ciamlogin.com/<tenantId>/v2.0
+ * (ojo: subdominio GUID, no el nombre del tenant) y Spring Boot debe validar
+ * exactamente ese valor.
  */
 export function MSALInstanceFactory(): PublicClientApplication {
   return new PublicClientApplication({
     auth: {
       clientId: environment.azureAd.clientId,
-      authority: `https://login.microsoftonline.com/${environment.azureAd.tenantId}`,
+      authority: `https://${environment.azureAd.ciamDomain}/${environment.azureAd.tenantId}`,
+      knownAuthorities: [environment.azureAd.ciamDomain],
       redirectUri: environment.azureAd.redirectUri,
-      postLogoutRedirectUri: environment.azureAd.postLogoutRedirectUri
+      postLogoutRedirectUri: environment.azureAd.postLogoutRedirectUri,
+      // Tras procesar la respuesta, MSAL vuelve a redirectUri en vez de restaurar la
+      // URL previa al login. Así el "#code=..." del redirect no queda visible en la barra.
+      navigateToLoginRequestUrl: false
     },
     cache: {
       cacheLocation: BrowserCacheLocation.LocalStorage,

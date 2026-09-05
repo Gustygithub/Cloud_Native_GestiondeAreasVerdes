@@ -23,19 +23,19 @@ public class AreaVerdeController {
     }
 
     @GetMapping
-    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_USER')")
+    @PreAuthorize("hasAnyAuthority('ROLE_Admin', 'ROLE_Ciudadano')")
     public List<AreaVerde> listar(Authentication authentication) {
         // RF03: el Ciudadano solo ve áreas disponibles (no las deshabilitadas).
         // El Admin ve todas, incluidas las INACTIVA, para poder gestionarlas.
         boolean esAdmin = authentication.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+                .anyMatch(a -> "ROLE_Admin".equals(a.getAuthority()));
         return esAdmin
                 ? areaVerdeRepository.findAll()
                 : areaVerdeRepository.findByEstadoNot(EstadoAreaVerde.INACTIVA);
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_USER')")
+    @PreAuthorize("hasAnyAuthority('ROLE_Admin', 'ROLE_Ciudadano')")
     public AreaVerde obtener(@PathVariable Long id) {
         return areaVerdeRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("Área verde no encontrada: " + id));
@@ -43,14 +43,14 @@ public class AreaVerdeController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    @PreAuthorize("hasAuthority('ROLE_Admin')")
     public AreaVerde crear(@Valid @RequestBody AreaVerde areaVerde) {
         areaVerde.setId(null);
         return areaVerdeRepository.save(areaVerde);
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    @PreAuthorize("hasAuthority('ROLE_Admin')")
     public AreaVerde actualizar(@PathVariable Long id, @Valid @RequestBody AreaVerde datos) {
         AreaVerde areaVerde = areaVerdeRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("Área verde no encontrada: " + id));
@@ -63,7 +63,7 @@ public class AreaVerdeController {
 
     /** RF06: el Admin deshabilita un área verde (soft-disable, no se borra). */
     @PatchMapping("/{id}/deshabilitar")
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    @PreAuthorize("hasAuthority('ROLE_Admin')")
     public AreaVerde deshabilitar(@PathVariable Long id) {
         AreaVerde areaVerde = areaVerdeRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("Área verde no encontrada: " + id));
@@ -73,7 +73,7 @@ public class AreaVerdeController {
 
     /** Reactivar un área previamente deshabilitada. */
     @PatchMapping("/{id}/habilitar")
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    @PreAuthorize("hasAuthority('ROLE_Admin')")
     public AreaVerde habilitar(@PathVariable Long id) {
         AreaVerde areaVerde = areaVerdeRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("Área verde no encontrada: " + id));
@@ -83,7 +83,7 @@ public class AreaVerdeController {
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    @PreAuthorize("hasAuthority('ROLE_Admin')")
     public void eliminar(@PathVariable Long id) {
         areaVerdeRepository.deleteById(id);
     }

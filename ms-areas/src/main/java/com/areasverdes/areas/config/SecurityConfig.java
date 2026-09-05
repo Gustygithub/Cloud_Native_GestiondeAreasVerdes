@@ -11,6 +11,11 @@ import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+
+import java.util.List;
 
 /**
  * ms-areas como OAuth2 Resource Server: valida el mismo JWT de Azure AD que el resto
@@ -22,8 +27,8 @@ import org.springframework.security.web.SecurityFilterChain;
 @EnableMethodSecurity
 public class SecurityConfig {
 
-    @Value("${security.jwt.azure-tenant-id}")
-    private String azureTenantId;
+    @Value("${security.jwt.issuer-uri}")
+    private String issuerUri;
 
     @Value("${security.jwt.audience}")
     private String audienciaEsperada;
@@ -44,6 +49,7 @@ public class SecurityConfig {
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
+                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/health").permitAll()
@@ -63,12 +69,14 @@ public class SecurityConfig {
 
     @Bean
     public JwtDecoder jwtDecoder() {
-        if (azureTenantId == null || azureTenantId.isBlank()) {
+        if (issuerUri == null || issuerUri.isBlank()) {
             throw new IllegalStateException(
-                    "Falta la variable de entorno AZURE_TENANT_ID (tenant de Azure AD). "
-                            + "Sin un tenant real no se puede validar el issuer del JWT. Ver README.");
+                    "Falta la variable de entorno AZURE_ISSUER_URI (issuer del tenant de Entra). "
+                            + "Sin un issuer real no se puede validar el JWT. Ver README.");
         }
-        String issuerUri = "https://login.microsoftonline.com/" + azureTenantId + "/v2.0";
+        // El issuer llega completo por configuración en vez de armarse con
+        // login.microsoftonline.com: el tenant es External ID (CIAM) y emite tokens
+        // desde <guid>.ciamlogin.com/<guid>/v2.0.
         NimbusJwtDecoder decoder = JwtDecoders.fromIssuerLocation(issuerUri);
 
         OAuth2TokenValidator<Jwt> issuerValidator = JwtValidators.createDefaultWithIssuer(issuerUri);
@@ -77,5 +85,19 @@ public class SecurityConfig {
 
         decoder.setJwtValidator(validadorCombinado);
         return decoder;
+    }
+
+    /** Permite que el frontend Angular (localhost:4200) consuma la API en desarrollo. */
+    @Bean
+    public CorsConfigurationSource corsConfigurationSource() {
+        CorsConfiguration configuracion = new CorsConfiguration();
+        configuracion.setAllowedOrigins(List.of("http://localhost:4200"));
+        configuracion.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        configuracion.setAllowedHeaders(List.of("*"));
+        configuracion.setAllowCredentials(false);
+
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", configuracion);
+        return source;
     }
 }

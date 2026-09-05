@@ -1,7 +1,12 @@
 import { Component, OnDestroy, OnInit } from '@angular/core';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { MsalBroadcastService, MsalService } from '@azure/msal-angular';
-import { AuthenticationResult, EventMessage, EventType, InteractionStatus } from '@azure/msal-browser';
+import {
+  AuthenticationResult,
+  EventMessage,
+  EventType,
+  InteractionStatus
+} from '@azure/msal-browser';
 import { Subject } from 'rxjs';
 import { filter, takeUntil } from 'rxjs/operators';
 import { AuthService } from './core/services/auth.service';
@@ -21,43 +26,50 @@ export class AppComponent implements OnInit, OnDestroy {
   constructor(
     private msalBroadcastService: MsalBroadcastService,
     private msalService: MsalService,
+    private router: Router,
     public auth: AuthService
   ) {}
 
   ngOnInit(): void {
-    // En modo demo no se usa MSAL/Azure: el login es local (ver AuthService).
     if (environment.demo) {
       return;
     }
 
-    // Procesa la respuesta del redirect al volver de Azure AD (imprescindible en
-    // flujo Redirect: lee el hash, cierra la interacción y evita que MSAL quede
-    // "trabado" con interaction_in_progress).
+    // Procesa la respuesta cuando Azure redirige nuevamente a la aplicación.
     this.msalService.handleRedirectObservable().subscribe({
       next: (result) => {
         if (result?.account) {
           this.msalService.instance.setActiveAccount(result.account);
+          this.redirigirSegunRol();
         }
       },
-      error: (err) => console.error('Error procesando el redirect de MSAL', err)
+      error: (err) =>
+        console.error('Error procesando el redirect de MSAL', err)
     });
 
-    // Activa la cuenta apenas termina un login exitoso (redirect flow).
+    // También detecta explícitamente un LOGIN_SUCCESS.
     this.msalBroadcastService.msalSubject$
       .pipe(
-        filter((msg: EventMessage) => msg.eventType === EventType.LOGIN_SUCCESS),
+        filter(
+          (msg: EventMessage) =>
+            msg.eventType === EventType.LOGIN_SUCCESS
+        ),
         takeUntil(this.destroying$)
       )
       .subscribe((result) => {
         const payload = result.payload as AuthenticationResult;
+
         this.msalService.instance.setActiveAccount(payload.account);
+        this.redirigirSegunRol();
       });
 
-    // Cubre el caso de refrescar la página ya logueado: MSAL restaura la cuenta desde
-    // localStorage pero no la marca como "activa" automáticamente.
+    // Si la sesión ya existía y se recarga la página.
     this.msalBroadcastService.inProgress$
       .pipe(
-        filter((status: InteractionStatus) => status === InteractionStatus.None),
+        filter(
+          (status: InteractionStatus) =>
+            status === InteractionStatus.None
+        ),
         takeUntil(this.destroying$)
       )
       .subscribe(() => this.activarCuentaSiFalta());
@@ -66,16 +78,31 @@ export class AppComponent implements OnInit, OnDestroy {
   private activarCuentaSiFalta(): void {
     const activa = this.msalService.instance.getActiveAccount();
     const cuentas = this.msalService.instance.getAllAccounts();
+
     if (!activa && cuentas.length > 0) {
       this.msalService.instance.setActiveAccount(cuentas[0]);
     }
   }
 
+  private redirigirSegunRol(): void {
+    if (this.auth.hasRole('Admin')) {
+      this.router.navigate(['/admin']);
+    } else {
+      this.router.navigate(['/reportes']);
+    }
+  }
+
   get iniciales(): string {
     const nombre = this.auth.displayName.trim();
+
     if (!nombre) return '·';
+
     const partes = nombre.split(/\s+/);
-    return (partes[0][0] + (partes[1]?.[0] ?? '')).toUpperCase();
+
+    return (
+      partes[0][0] +
+      (partes[1]?.[0] ?? '')
+    ).toUpperCase();
   }
 
   cerrarMenu(): void {
