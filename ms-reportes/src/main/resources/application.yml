@@ -3,6 +3,20 @@ spring:
     name: ms-reportes
   profiles:
     active: ${APP_PROFILE:local}
+  # Broker RabbitMQ: ms-reportes consume eventos de mantenimiento (consumidor).
+  rabbitmq:
+    addresses: ${RABBITMQ_URL:amqp://guest:guest@localhost:5672/}
+    listener:
+      simple:
+        acknowledge-mode: auto
+        prefetch: 10
+        # Un mensaje que agota los reintentos NO se reencola: va al DLX → DLQ.
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2
 
 server:
   port: ${SERVER_PORT:8081}

@@ -14,6 +14,7 @@ Cloud_Native_GestiondeAreasVerdes/
   ms-areas/      Microservicio de Áreas Verdes + Mantenimientos (Spring Boot 3, puerto 8082)
   ms-reportes/   Microservicio de Reportes + Ciudadanos      (Spring Boot 3, puerto 8081)
   frontend/      Angular 19 + @azure/msal-angular
+  docker-compose.yml   RabbitMQ 4.2 (broker de mensajería, solo desarrollo local)
 ```
 
 ## Arquitectura de microservicios
@@ -28,25 +29,23 @@ validan el mismo JWT de Azure AD:
 | **ms-reportes** | `Ciudadano`, `Reporte` | `/api/reportes/**` |
 
 **Comunicación entre servicios (cross-service):** como los datos están repartidos, hay
-dos referencias por ID (no relaciones JPA) resueltas con llamadas HTTP resilientes:
+dos referencias por ID (no relaciones JPA): una se resuelve con HTTP síncrono y la otra
+con eventos asíncronos en RabbitMQ:
 
 - Al **crear un reporte**, ms-reportes llama a ms-areas para validar que el área existe
   y guardar su nombre como snapshot ([`AreasClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasClient.java)).
-- Al **programar/completar un mantenimiento**, ms-areas llama a ms-reportes para cambiar
-  el estado de los reportes asociados ([`ReportesClient`](ms-areas/src/main/java/com/areasverdes/areas/client/ReportesClient.java)),
-  usando un **endpoint idempotente** (`PATCH /api/reportes/estado`).
+- Al **programar/completar un mantenimiento**, ms-areas **publica un evento** en RabbitMQ y
+  ms-reportes lo consume para cambiar el estado de los reportes asociados. Ver
+  [Mensajería con RabbitMQ](#mensajería-con-rabbitmq). (Antes era una llamada HTTP con
+  [`ReportesClient`](ms-areas/src/main/java/com/areasverdes/areas/client/ReportesClient.java),
+  que se conserva pero ya no usa ese flujo).
 
-**Robustez de esas llamadas (Resilience4j):**
+**Robustez de la llamada HTTP (Resilience4j):**
 
 - **Timeouts** acotados en el `RestClient` (no se cuelga esperando al otro servicio).
 - **@Retry** con backoff: reintenta ante fallos transitorios (timeouts, 5xx).
 - **@CircuitBreaker**: si el otro servicio está caído, abre el circuito y responde **503**
   en vez de acumular esperas.
-- **Consistencia sin estado a medias**:
-  - al *programar*, los cambios locales van dentro de una transacción y la llamada
-    remota es el último paso; si falla, la transacción hace **rollback**.
-  - al *completar*, se aplican primero los cambios remotos (reportes → `RESUELTO`) y
-    solo si tienen éxito se confirman los locales ("remoto primero").
 - **Propagación del JWT**: cada servicio reenvía el token del usuario en la llamada, así
   el servicio destino también autentica y autoriza (no hay un canal "sin seguridad").
 
@@ -92,9 +91,12 @@ Cada microservicio levanta por defecto con perfil `local` (H2 en memoria, sin BD
 pero **sí necesita un tenant real de Entra** para crear el `JwtDecoder` al bootear: al
 arrancar descarga `<issuer>/.well-known/openid-configuration`, así que un issuer mal
 escrito hace fallar el arranque (no el primer request).
-Levantá los dos backends (en dos terminales) y el frontend:
+Primero el broker de mensajería y después los dos backends (en dos terminales) y el frontend:
 
 ```bash
+# Terminal 0 — RabbitMQ (raíz del repo)
+docker compose up -d
+
 # Terminal 1 — ms-reportes (puerto 8081)
 cd ms-reportes
 export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
@@ -113,8 +115,9 @@ npm install
 npm start
 ```
 
-`mvn test` **no** necesita Azure: los tests reemplazan el `JwtDecoder` real por un mock,
-así que corren aislados.
+`mvn test` **no** necesita Azure ni RabbitMQ: los tests reemplazan el `JwtDecoder` real y
+el `RabbitTemplate` por mocks, y los listeners no arrancan
+(`src/test/resources/application.properties`), así que corren aislados.
 
 ### Modo demo del frontend (para probar sin Azure)
 
@@ -226,6 +229,7 @@ Las **mismas** variables van en **los dos** servicios (ver los `application.yml`
 | `DB_SSLMODE` | Opcional; por defecto `require` (Azure exige SSL) |
 | `MS_AREAS_URL` | (ms-reportes) URL de ms-areas — default `http://localhost:8082` |
 | `MS_REPORTES_URL` | (ms-areas) URL de ms-reportes — default `http://localhost:8081` |
+| `RABBITMQ_URL` | Broker AMQP — default `amqp://guest:guest@localhost:5672/` (ver [Mensajería](#mensajería-con-rabbitmq)) |
 
 Ejemplo con los valores reales de este proyecto:
 
@@ -305,6 +309,124 @@ curl -i http://localhost:8081/api/reportes -H "Authorization: Bearer <access-tok
 
 Ambos exponen `GET /api/health` (público) para el health check del API Gateway.
 
+## Mensajería con RabbitMQ
+
+El flujo de mantenimientos es **asíncrono**: ms-areas (productor) publica eventos y
+ms-reportes (consumidor) reacciona. Se usa Spring AMQP con un **DirectExchange**: cada
+mensaje llega a las colas cuyo binding tiene exactamente su routing key.
+
+### Topología
+
+```
+                    ms-areas (productor)
+                            │  MantenimientoEventPublisher
+                            │  convertAndSend(exchange, routingKey, MantenimientoEvent)
+                            ▼
+          ┌───────────────────────────────────────┐
+          │  areas.mantenimiento.exchange (direct) │
+          └───────────────────────────────────────┘
+             │                   │                   │
+   rk: mantenimiento     rk: mantenimiento   rk: mantenimiento
+       .programado           .completado         .completado
+             │                   │                   │
+             ▼                   ▼                   ▼
+   ┌──────────────────────────────────┐   ┌────────────────────────────────────┐
+   │  reportes.mantenimiento.queue    │   │  notificaciones.completado.queue   │
+   │  (2 bindings)                    │   │  (1 binding)                       │
+   └──────────────────────────────────┘   └────────────────────────────────────┘
+             │                                        │
+             ▼                                        ▼
+   MantenimientoEventListener               MantenimientoEventListener
+     .actualizarReportes()                    .notificarCiudadanos()
+     PROGRAMADO → EN_MANTENIMIENTO            "[NOTIFICACIÓN] Reporte #X resuelto,
+     COMPLETADO → RESUELTO                     avisar a <email>"
+             │                                        │
+             └──── mensaje rechazado tras 3 intentos ─┘
+                              │  x-dead-letter-exchange
+                              ▼
+          areas.mantenimiento.dlx (direct) ──rk: mantenimiento.dead──▶ areas.mantenimiento.dlq
+```
+
+| Pieza | Dónde |
+|---|---|
+| Nombres (exchange, colas, routing keys) | `RabbitNames` en cada servicio (ms-areas solo conoce exchange + routing keys) |
+| Exchange (productor) | [`ms-areas/.../config/RabbitMQConfig.java`](ms-areas/src/main/java/com/areasverdes/areas/config/RabbitMQConfig.java) |
+| Exchange, colas, bindings, DLX/DLQ | [`ms-reportes/.../config/RabbitMQConfig.java`](ms-reportes/src/main/java/com/areasverdes/reportes/config/RabbitMQConfig.java) |
+| Evento | `MantenimientoEvent` (record en `event/` de **cada** servicio: `mantenimientoId`, `areaVerdeId`, `reporteIds`, `estado`, `ocurridoEn`) |
+| Publicación | `MantenimientoService` → `ApplicationEventPublisher` → `MantenimientoEventRelay` (`@TransactionalEventListener(AFTER_COMMIT)`) → `MantenimientoEventPublisher` |
+| Consumo | [`MantenimientoEventListener`](ms-reportes/src/main/java/com/areasverdes/reportes/event/MantenimientoEventListener.java) |
+
+Detalles:
+
+- Los mensajes viajan como **JSON** (`Jackson2JsonMessageConverter`). ms-reportes usa
+  `TypePrecedence.INFERRED`: ignora el header `__TypeId__` (que trae la clase de ms-areas)
+  y deserializa al tipo del parámetro del listener. No se comparten clases Java.
+- Listener: `acknowledge-mode: auto`, `prefetch: 10`, **3 intentos** con backoff
+  (1 s, 2 s) y `default-requeue-rejected: false`; si sigue fallando, el mensaje va a la
+  **DLQ** en vez de reintentarse en bucle (p. ej. un `estado` desconocido: se rechaza con
+  `AmqpRejectAndDontRequeueException` y, agotados los intentos, termina en la DLQ).
+- Los mensajes no traen JWT: el listener llama a `ReporteService`, que no tiene
+  `@PreAuthorize` (los roles se chequean solo en el controller). Ese camino no se expone
+  por REST.
+
+### Levantar el broker
+
+```bash
+docker compose up -d
+```
+
+Levanta `rabbitmq:4.2-management` (AMQP en `5672`, panel en `15672`, usuario/clave
+`guest`/`guest`, datos en el volumen `rabbitmq_data`). Esperá a que `docker compose ps`
+lo muestre como `healthy`. La topología la crea ms-reportes al conectarse, así que
+**arrancá ms-reportes antes de publicar**: si el exchange no tiene colas enlazadas, los
+mensajes se descartan.
+
+### Probar el flujo de punta a punta
+
+1. `docker compose up -d` y luego los dos microservicios y el frontend (ver
+   [Cómo correrlo local](#cómo-correrlo-local)).
+2. Entrá como **Ciudadano** y creá un reporte (queda `PENDIENTE`).
+3. Entrá como **Admin** y **programá un mantenimiento** para esa área, asociando el reporte.
+   - log de ms-areas: `[RabbitMQ] Publicado en 'areas.mantenimiento.exchange' con routing key 'mantenimiento.programado' ...`
+   - log de ms-reportes: `[RabbitMQ] reportes.mantenimiento.queue recibió mantenimiento #N en estado PROGRAMADO ...`
+   - el reporte pasa a `EN_MANTENIMIENTO`.
+4. **Completá el mantenimiento** (`PATCH /api/mantenimientos/{id}/estado` con `COMPLETADO`).
+   - log de ms-areas: `... routing key 'mantenimiento.completado' ...`
+   - log de ms-reportes: el mismo evento llega a **las dos** colas:
+     `reportes.mantenimiento.queue recibió ... COMPLETADO` y
+     `[NOTIFICACIÓN] Reporte #X resuelto, avisar a <email>`.
+   - el reporte pasa a `RESUELTO` y el área vuelve a `ACTIVA`.
+5. Abrí **http://localhost:15672** (`guest`/`guest`):
+   - *Exchanges → areas.mantenimiento.exchange → Bindings*: los 3 bindings.
+   - *Queues*: las 3 colas, con los mensajes publicados/entregados en los gráficos.
+   - Para ver el dead letter, publicá a mano desde el exchange un mensaje con routing key
+     `mantenimiento.programado`, propiedad `content_type = application/json` y payload
+     `{"mantenimientoId":1,"reporteIds":[1],"estado":"CANCELADO"}`: tras 3 intentos
+     termina en `areas.mantenimiento.dlq`.
+
+### Producción
+
+Los dos servicios leen el broker de `RABBITMQ_URL` (`spring.rabbitmq.addresses`), p. ej.
+`amqps://usuario:clave@host:5671/vhost` (TLS). Azure no ofrece RabbitMQ gestionado: se
+puede usar un contenedor (Azure Container Apps / Container Instances con volumen), una VM
+o un servicio externo como CloudAMQP. La clave va en la variable de entorno, nunca en el
+repo.
+
+### Consistencia eventual
+
+- ms-areas **ya no espera** a ms-reportes: si ms-reportes está caído, el mantenimiento se
+  programa igual y los mensajes esperan en la cola durable hasta que vuelva. A cambio,
+  durante unos instantes el área puede figurar `EN_MANTENIMIENTO` mientras sus reportes
+  todavía aparecen `PENDIENTE` (lo mismo con `RESUELTO` al completar).
+- El evento se publica **solo después del commit** (`@TransactionalEventListener(AFTER_COMMIT)`):
+  si la transacción hace rollback, no sale ningún mensaje.
+- Límite conocido: si el **broker** está caído justo en ese momento, el cambio local queda
+  guardado pero el evento se pierde (se registra un `ERROR` en el log). La solución
+  completa es el patrón **Transactional Outbox** (guardar el evento en la misma BD y
+  publicarlo después), fuera del alcance de esta actividad.
+- El consumidor es **idempotente** (`cambiarEstadoLote` aplica un estado fijo), así que
+  una reentrega del mismo mensaje no causa daño.
+
 ## Despliegue en la nube
 
 Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
@@ -337,7 +459,7 @@ Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
 ## Tests
 
 ```bash
-cd ms-reportes && mvn test   # JUnit: 401/403/200 + lógica de reportes
-cd ms-areas    && mvn test   # JUnit: reglas de mantenimiento + llamada cross-service
+cd ms-reportes && mvn test   # JUnit: 401/403/200 + lógica de reportes + consumidores RabbitMQ
+cd ms-areas    && mvn test   # JUnit: reglas de mantenimiento + publicación de eventos tras el commit
 cd frontend    && npm test   # Karma/Jasmine
 ```

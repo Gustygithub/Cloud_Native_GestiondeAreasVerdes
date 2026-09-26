@@ -1,0 +1,21 @@
+# Broker RabbitMQ para desarrollo local (mensajería ms-areas → ms-reportes).
+# Panel de administración: http://localhost:15672 (guest / guest)
+services:
+  rabbitmq:
+    image: rabbitmq:4.2-management
+    container_name: areasverdes-rabbitmq
+    ports:
+      - "5672:5672"     # AMQP
+      - "15672:15672"   # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  rabbitmq_data:

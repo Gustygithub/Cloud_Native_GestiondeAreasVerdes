@@ -55,6 +55,11 @@ public class ReporteService {
         return reporteRepository.findByCiudadanoEmail(email);
     }
 
+    /** Reportes por IDs; los que no existen se omiten. Lo usa el consumidor de notificaciones. */
+    public List<Reporte> obtenerReportes(List<Long> ids) {
+        return reporteRepository.findByIdIn(ids);
+    }
+
     public Reporte obtenerReporte(Long id) {
         return reporteRepository.findById(id).orElseThrow(() -> new ReporteNotFoundException(id));
     }
@@ -67,7 +72,9 @@ public class ReporteService {
     }
 
     /**
-     * Cambio de estado EN LOTE. Lo invoca ms-areas al programar/completar un mantenimiento.
+     * Cambio de estado EN LOTE. Lo invoca el consumidor RabbitMQ (MantenimientoEventListener)
+     * al recibir los eventos de mantenimiento programado/completado de ms-areas; también
+     * sigue disponible por REST en PATCH /api/reportes/estado.
      * Es idempotente: aplicar el mismo estado dos veces produce el mismo resultado, así que
      * es seguro reintentarlo. Ignora IDs inexistentes (no falla el lote completo).
      *

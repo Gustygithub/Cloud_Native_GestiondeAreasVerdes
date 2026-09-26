@@ -57,8 +57,9 @@ public class ReporteController {
     }
 
     /**
-     * Cambio de estado EN LOTE. Endpoint interno idempotente que consume ms-areas al
-     * programar/completar un mantenimiento. Solo Admin (se llama con el token del Admin).
+     * Cambio de estado EN LOTE (idempotente). Solo Admin. El flujo de mantenimientos ya no
+     * lo usa (ahora llega por RabbitMQ, ver MantenimientoEventListener); se mantiene para
+     * cambios manuales en lote.
      */
     @PatchMapping("/estado")
     @PreAuthorize("hasAuthority('ROLE_Admin')")
