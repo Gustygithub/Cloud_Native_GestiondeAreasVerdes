@@ -3,6 +3,7 @@ package com.areasverdes.reportes.event;
 import com.areasverdes.reportes.config.RabbitNames;
 import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
+import com.areasverdes.reportes.mensajeria.SimuladorFalla;
 import com.areasverdes.reportes.service.ReporteService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,6 +12,7 @@ import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Consumidores de los eventos de mantenimiento que publica ms-areas.
@@ -25,9 +27,12 @@ public class MantenimientoEventListener {
     private static final Logger log = LoggerFactory.getLogger(MantenimientoEventListener.class);
 
     private final ReporteService reporteService;
+    /** Solo presente con el perfil "local" (demo de fallas transitorias). */
+    private final Optional<SimuladorFalla> simuladorFalla;
 
-    public MantenimientoEventListener(ReporteService reporteService) {
+    public MantenimientoEventListener(ReporteService reporteService, Optional<SimuladorFalla> simuladorFalla) {
         this.reporteService = reporteService;
+        this.simuladorFalla = simuladorFalla;
     }
 
     /**
@@ -39,6 +44,9 @@ public class MantenimientoEventListener {
     public void actualizarReportes(MantenimientoEvent evento) {
         log.info("[RabbitMQ] {} recibió mantenimiento #{} en estado {} (reportes {})",
                 RabbitNames.REPORTES_MANTENIMIENTO_QUEUE, evento.mantenimientoId(), evento.estado(), evento.reporteIds());
+
+        // Demo: falla transitoria antes de procesar → 3 reintentos → DLQ (solo perfil local).
+        simuladorFalla.ifPresent(SimuladorFalla::fallarSiEstaActivo);
 
         if (evento.reporteIds() == null || evento.reporteIds().isEmpty()) {
             return;

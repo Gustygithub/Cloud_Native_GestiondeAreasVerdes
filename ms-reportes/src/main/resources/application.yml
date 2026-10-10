@@ -21,6 +21,15 @@ spring:
 server:
   port: ${SERVER_PORT:8081}
 
+# Monitor de colas RabbitMQ (MensajeriaMonitor): alertas en el log solo cuando cambia el estado.
+mensajeria:
+  monitor:
+    habilitado: ${MENSAJERIA_MONITOR_HABILITADO:true}
+    intervalo-ms: 30000          # cada cuánto se revisan las colas
+    umbral-dlq: 0                # alerta si la DLQ tiene MÁS de N mensajes
+    umbral-acumulacion: 100      # alerta si una cola de trabajo tiene MÁS de N mensajes
+    min-consumidores: 1          # alerta si una cola de trabajo tiene MENOS de N consumidores
+
 security:
   jwt:
     # Issuer completo del tenant. No se arma con login.microsoftonline.com porque el

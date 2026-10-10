@@ -9,6 +9,9 @@ services:
       - "15672:15672"   # Management UI
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
+      # Políticas de retención + usuario guest, importados al arrancar (ver rabbitmq/).
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-areasverdes.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s

@@ -376,7 +376,9 @@ docker compose up -d
 ```
 
 Levanta `rabbitmq:4.2-management` (AMQP en `5672`, panel en `15672`, usuario/clave
-`guest`/`guest`, datos en el volumen `rabbitmq_data`). Esperá a que `docker compose ps`
+`guest`/`guest`, datos en el volumen `rabbitmq_data`) e importa al arrancar
+`rabbitmq/definitions.json` (usuario `guest` + políticas de retención, ver
+[Retención](#políticas-de-retención)). Esperá a que `docker compose ps`
 lo muestre como `healthy`. La topología la crea ms-reportes al conectarse, así que
 **arrancá ms-reportes antes de publicar**: si el exchange no tiene colas enlazadas, los
 mensajes se descartan.
@@ -427,6 +429,200 @@ repo.
 - El consumidor es **idempotente** (`cambiarEstadoLote` aplica un estado fijo), así que
   una reentrega del mismo mensaje no causa daño.
 
+## Administración, retención y alertas
+
+Complementa la [mensajería](#mensajería-con-rabbitmq): qué hacer con los mensajes que
+fallan, cuánto tiempo se guardan y cómo enterarse cuando algo anda mal. Todo vive en
+ms-reportes (paquete `mensajeria/`) y en la sección **Mensajería** del Panel Admin.
+
+### Endpoints (solo rol Admin)
+
+Protegidos con `@PreAuthorize("hasAuthority('ROLE_Admin')")`, igual que el resto de los
+endpoints de Admin: sin token → **401**, con rol Ciudadano → **403**. Si el broker no
+responde → **503**.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/api/admin/dlq/count` | Cantidad de mensajes en `areas.mantenimiento.dlq` (`getQueueInfo`) |
+| GET | `/api/admin/dlq?limit=20` | Lista mensajes **sin consumirlos**: body (JSON si se puede), contentType y `x-death` |
+| POST | `/api/admin/dlq/reprocesar?limit=N` | Republica cada mensaje **solo en la cola donde falló** y lo saca de la DLQ |
+| DELETE | `/api/admin/dlq` | Purga la DLQ; devuelve cuántos se eliminaron |
+| GET | `/api/admin/mensajeria/estado` | Mensajes y consumidores por cola + alertas activas |
+| GET/POST | `/api/admin/dlq/simular-falla?activo=true\|false` | Interruptor de falla simulada (**solo perfil `local`**) |
+
+`limit` va de 1 a 500. Cada acción queda en el log con el prefijo `[DLQ]` y el usuario
+que la pidió, p. ej. `[DLQ] admin@... solicitó reprocesar hasta 500 mensaje(s)`.
+
+**Cómo funciona por dentro** ([`DlqAdminService`](ms-reportes/src/main/java/com/areasverdes/reportes/mensajeria/DlqAdminService.java)):
+
+- **Listar sin consumir**: en un mismo canal hace `basicGet(dlq, autoAck=false)` hasta el
+  límite y al final `basicNack(tag, false, requeue=true)` de cada uno: los mensajes vuelven
+  a la DLQ intactos (quedan marcados como *redelivered*).
+- **Reprocesar**: por cada mensaje toma de `x-death` la cola donde murió (`queue`) y lo publica
+  en el **exchange por defecto** (`""`) con esa cola como routing key, con el mismo body y
+  contentType. El exchange por defecto entrega directo a la cola cuyo nombre es la routing key,
+  así que el mensaje vuelve **solo** a la cola que falló. Recién **cuando el broker confirmó la
+  publicación** (*publisher confirms*) hace `basicAck` en la DLQ. Si la publicación falla, o la
+  cola destino no existe (el exchange por defecto descartaría el mensaje sin avisar), el mensaje
+  se devuelve a la DLQ y no se pierde. Se quitan los headers `x-death`/`x-first-death-*`/`x-last-death-*`
+  y se suma 1 al header propio `x-dlq-reprocesos` para dejar trazabilidad.
+- **Purgar**: `purgeQueue` de la DLQ.
+
+### El header `x-death`
+
+Cuando RabbitMQ hace dead-lettering de un mensaje le agrega `x-death`: una lista con una
+entrada por cada par (cola, motivo), la más reciente primero:
+
+| Campo | Ejemplo | Significado |
+|---|---|---|
+| `queue` | `reportes.mantenimiento.queue` | Cola de la que salió |
+| `reason` | `rejected` / `expired` / `maxlen` | Rechazado sin reencolar / venció su TTL / la cola llegó a `max-length` |
+| `count` | `1` | Cuántas veces murió en esa cola por ese motivo |
+| `time` | `2026-10-10T11:15:13Z` | Cuándo |
+| `exchange` | `areas.mantenimiento.exchange` | Exchange al que se publicó **originalmente** |
+| `routing-keys` | `["mantenimiento.programado"]` | Routing key **original** |
+
+El reproceso usa el campo `queue` de `x-death`: es la única forma de saber a qué cola
+devolver el mensaje, porque el envelope en la DLQ solo trae la routing key de dead-letter
+(`mantenimiento.dead`, que lleva al DLX). `exchange` y `routing-keys` se muestran en el panel
+como referencia, pero **no** se usan para republicar.
+
+**¿Por qué el exchange por defecto y no el original?** Republicar en
+`areas.mantenimiento.exchange` entregaría el mensaje a **todas** las colas enlazadas a su
+routing key. Un `mantenimiento.completado` que falló solo en `reportes.mantenimiento.queue`
+volvería a llegar también a `notificaciones.completado.queue` y la notificación al ciudadano
+se repetiría. Con el exchange por defecto y `routing key = x-death[0].queue`, la cola que ya
+lo procesó bien no lo vuelve a recibir.
+
+### Políticas de retención
+
+Se aplican con **políticas** de RabbitMQ y no con argumentos de cola: cambiar los argumentos
+de una cola ya declarada provoca `PRECONDITION_FAILED`, mientras que una política se puede
+cambiar en caliente sin tocar las colas ni el código. Están en
+[`rabbitmq/definitions.json`](rabbitmq/definitions.json), que el broker importa al arrancar
+(`load_definitions` en [`rabbitmq/rabbitmq.conf`](rabbitmq/rabbitmq.conf), montado en
+`/etc/rabbitmq/conf.d/` para sumarse a la configuración de la imagen).
+
+| Política | Pattern | `message-ttl` | `max-length` | Por qué |
+|---|---|---|---|---|
+| `retencion-dlq` | `^areas\.mantenimiento\.dlq$` | 604800000 (7 días) | 1000 | Da una semana para revisar y reprocesar; el tope evita que una falla masiva llene el disco |
+| `retencion-trabajo` | `^(reportes\.mantenimiento\|notificaciones\.completado)\.queue$` | 86400000 (24 h) | 10000 | Un evento de más de un día ya no es "en tiempo real": mejor que vaya a la DLQ para revisarlo |
+
+- Como las colas de trabajo tienen `x-dead-letter-exchange`, un mensaje que **expira** o se
+  descarta por **max-length** no se pierde: llega a la DLQ con `reason` `expired` o `maxlen`.
+- En la DLQ (que no tiene DLX) lo que vence a los 7 días, o lo más viejo al superar 1000
+  mensajes (`overflow: drop-head`, el comportamiento por defecto), **se descarta**.
+- `definitions.json` incluye el usuario `guest` con permisos sobre `/`: cuando hay
+  definiciones para cargar, RabbitMQ **no** crea el usuario por defecto.
+
+Ver las políticas: panel → *Admin → Policies*, o
+`docker exec areasverdes-rabbitmq rabbitmqctl list_policies`.
+
+#### Demostrar la expiración en vivo (sin reiniciar)
+
+1. Bajá el TTL de `retencion-trabajo` a 30 s (desde el panel, *Admin → Policies →
+   retencion-trabajo*, cambiando `message-ttl` a `30000`, o por consola):
+   ```bash
+   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
+   ```
+2. **Detené ms-reportes** (Ctrl+C) para que nadie consuma la cola.
+3. Programá un mantenimiento desde el Panel Admin (ms-areas publica igual: no depende de ms-reportes).
+4. Esperá 30 s. En el panel de RabbitMQ, `reportes.mantenimiento.queue` pasa de 1 a 0
+   mensajes y `areas.mantenimiento.dlq` de 0 a 1.
+5. Volvé a levantar ms-reportes y mirá la sección **Mensajería → Mensajes fallidos (DLQ)**:
+   motivo **Expirado (TTL)**. Con *Reprocesar todos* se aplica normalmente.
+6. **Restaurá la política** (24 h):
+   ```bash
+   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+   ```
+   También se restaura sola con `docker compose restart rabbitmq` (vuelve a importar
+   `definitions.json`).
+
+### Alertas
+
+[`MensajeriaMonitor`](ms-reportes/src/main/java/com/areasverdes/reportes/mensajeria/MensajeriaMonitor.java)
+revisa las colas cada 30 s (`@Scheduled`, habilitado con `@EnableScheduling` en
+`SchedulingConfig`) usando `getQueueInfo`:
+
+| Condición | Log |
+|---|---|
+| DLQ con más de `umbral-dlq` mensajes | `WARN [ALERTA] DLQ con N mensajes sin procesar` |
+| Cola de trabajo con más de `umbral-acumulacion` mensajes | `WARN [ALERTA] Acumulación en <cola>` |
+| Cola de trabajo con menos de `min-consumidores` | `WARN [ALERTA] <cola> sin consumidores` |
+| El broker no responde | `WARN [ALERTA] No se puede conectar con RabbitMQ: ...` |
+
+- **Sin spam**: cada alerta se registra una sola vez, cuando aparece; mientras siga activa no
+  se repite. Cuando desaparece se registra la recuperación (`INFO [RECUPERADO] ...`).
+- **Broker caído**: se registra la alerta y la aplicación sigue funcionando (el monitor
+  nunca deja escapar la excepción).
+- Las alertas activas se ven en `GET /api/admin/mensajeria/estado` y destacadas en el panel.
+
+Umbrales en `ms-reportes/src/main/resources/application.yml`:
+
+```yaml
+mensajeria:
+  monitor:
+    habilitado: ${MENSAJERIA_MONITOR_HABILITADO:true}
+    intervalo-ms: 30000
+    umbral-dlq: 0
+    umbral-acumulacion: 100
+    min-consumidores: 1
+```
+
+### Prefetch y reintentos (recordatorio)
+
+El listener usa `prefetch: 10`: RabbitMQ le entrega hasta 10 mensajes sin confirmar a la vez
+por consumidor (buen equilibrio entre rendimiento y reparto si hubiera varias instancias).
+Con `acknowledge-mode: auto`, cada mensaje se confirma al terminar bien el listener. Si
+falla, se reintenta **3 veces** dentro del consumidor (backoff 1 s → 2 s) y luego se rechaza
+con `requeue=false` (`default-requeue-rejected: false`) → DLX → DLQ con `reason: rejected`.
+
+### Simular una falla transitoria (perfil `local`)
+
+`SimuladorFalla` es un interruptor en memoria que **solo existe con `APP_PROFILE=local`**
+(en `prod` el endpoint responde 404 y el panel oculta el toggle). Activo, el listener de
+`reportes.mantenimiento.queue` lanza `Falla simulada: base de datos no disponible` antes de
+procesar.
+
+### Guion de demo completo
+
+Requisitos: `docker compose up -d`, ms-reportes, ms-areas y el frontend levantados
+(ver [Cómo correrlo local](#cómo-correrlo-local)), sesión iniciada como **Admin**.
+
+1. **Estado sano**: Panel Admin → **Mensajería**. Las dos colas de trabajo con 1 consumidor,
+   DLQ en 0, sin alertas.
+2. **Falla transitoria**: activá **Simular falla**. Programá un mantenimiento.
+   - Log de ms-reportes: el mismo evento se recibe 3 veces (a los 0 s, 1 s y 3 s) y luego
+     `Retries exhausted ... RejectAndDontRequeueRecoverer`.
+   - **Actualizar** → aparece en *Mensajes fallidos (DLQ)*: origen `reportes.mantenimiento.queue`,
+     motivo **Rechazado**, routing key `mantenimiento.programado`.
+   - Hasta 30 s después, log: `[ALERTA] DLQ con 1 mensajes sin procesar` (y la alerta
+     destacada en el panel).
+   - El reporte sigue `PENDIENTE` (el mantenimiento sí quedó programado: consistencia eventual).
+3. **Recuperación**: desactivá **Simular falla** → **Reprocesar todos**.
+   - Log: `[DLQ] Reprocesado (tag N) → cola 'reportes.mantenimiento.queue' (exchange por defecto; routing key original 'mantenimiento.programado')`
+     y el listener lo procesa.
+   - El reporte pasa a `EN_MANTENIMIENTO`, la DLQ queda en 0 y en el siguiente ciclo:
+     `[RECUPERADO] DLQ sin mensajes pendientes`.
+4. **Consumidor caído**: detené ms-reportes. En el panel de RabbitMQ las colas quedan con 0
+   consumidores. Al volver a levantarlo, el monitor arranca en limpio. (Para ver la alerta
+   `sin consumidores` en el log sin bajar todo ms-reportes, se puede subir `min-consumidores`
+   a 2.)
+5. **Expiración por TTL**: seguí [Demostrar la expiración en vivo](#demostrar-la-expiración-en-vivo-sin-reiniciar);
+   el mensaje aparece con motivo **Expirado (TTL)**.
+6. **Purgar**: con mensajes en la DLQ, **Purgar** → confirmar → log
+   `[DLQ] Purga: N mensaje(s) eliminado(s)`.
+
+### Prueba contra un broker real (opcional)
+
+`MensajeriaBrokerIT` recorre el ciclo falla → DLQ (con `x-death` real) → reproceso → purga
+contra el RabbitMQ de `docker compose`. No corre con `mvn test`; se ejecuta a mano, con
+ms-reportes **detenido** (si no, competirían por los mensajes):
+
+```bash
+cd ms-reportes && mvn test -Dtest=MensajeriaBrokerIT -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+```
+
 ## Despliegue en la nube
 
 Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
@@ -459,7 +655,7 @@ Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
 ## Tests
 
 ```bash
-cd ms-reportes && mvn test   # JUnit: 401/403/200 + lógica de reportes + consumidores RabbitMQ
+cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor
 cd ms-areas    && mvn test   # JUnit: reglas de mantenimiento + publicación de eventos tras el commit
 cd frontend    && npm test   # Karma/Jasmine
 ```

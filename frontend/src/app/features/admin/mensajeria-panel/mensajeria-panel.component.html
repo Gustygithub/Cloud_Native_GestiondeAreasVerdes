@@ -1,0 +1,92 @@
+<div class="card mensajeria">
+  <div class="cabecera">
+    <h2 class="card-title">📨 Mensajería</h2>
+    <div class="acciones">
+      @if (simulacionDisponible) {
+        <label class="switch" [class.on]="simulacionActiva" title="Solo perfil local del backend">
+          <input type="checkbox" [checked]="simulacionActiva" (change)="toggleSimulacion()" />
+          <span class="pista"><span class="perilla"></span></span>
+          <span>Simular falla</span>
+        </label>
+      }
+      <button class="btn btn-ghost btn-sm" (click)="actualizar()" [disabled]="cargando">
+        {{ cargando ? 'Actualizando…' : 'Actualizar' }}
+      </button>
+    </div>
+  </div>
+
+  @if (error) {
+    <div class="alert">⚠️ {{ error }}</div>
+  }
+  @if (info) {
+    <div class="aviso">ℹ️ {{ info }}</div>
+  }
+
+  <!-- ===== Alertas activas ===== -->
+  @if (estado && !estado.brokerDisponible) {
+    <div class="alert">🔌 No hay conexión con RabbitMQ.</div>
+  }
+  @for (alerta of estado?.alertas ?? []; track alerta) {
+    <div class="alert alerta-activa">🚨 {{ alerta }}</div>
+  }
+
+  <!-- ===== Estado de colas ===== -->
+  <h3 class="sub">Estado de colas</h3>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>Cola</th><th>Tipo</th><th>Mensajes</th><th>Consumidores</th></tr>
+      </thead>
+      <tbody>
+        @for (cola of colasTrabajo; track cola.nombre) {
+          <tr [class.fila-alerta]="tieneAlerta(cola)">
+            <td><code>{{ cola.nombre }}</code>@if (!cola.existe) { <span class="muted"> (no declarada)</span> }</td>
+            <td><span class="badge" [ngClass]="cola.tipo === 'dlq' ? 'badge-dlq' : 'badge-trabajo'">{{ cola.tipo === 'dlq' ? 'DLQ' : 'Trabajo' }}</span></td>
+            <td><strong>{{ cola.mensajes }}</strong></td>
+            <td>{{ cola.consumidores }}</td>
+          </tr>
+        } @empty {
+          <tr><td class="empty" colspan="4">Sin datos de colas.</td></tr>
+        }
+      </tbody>
+    </table>
+  </div>
+  @if (estado?.revisadoEn) {
+    <p class="muted nota">Revisado: {{ estado?.revisadoEn | date:'dd/MM/yyyy HH:mm:ss' }}</p>
+  }
+
+  <!-- ===== DLQ ===== -->
+  <div class="cabecera sub-cabecera">
+    <h3 class="sub">Mensajes fallidos (DLQ) <span class="muted">· {{ cantidadDlq }}</span></h3>
+    <div class="acciones">
+      <button class="btn btn-primary btn-sm" (click)="reprocesarTodos()" [disabled]="ocupado || cantidadDlq === 0">Reprocesar todos</button>
+      <button class="btn btn-outline btn-sm btn-peligro" (click)="purgar()" [disabled]="ocupado || cantidadDlq === 0">Purgar</button>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>Origen</th><th>Motivo</th><th>Intentos</th><th>Fecha</th><th>Mensaje</th></tr>
+      </thead>
+      <tbody>
+        @for (m of mensajesDlq; track $index) {
+          <tr>
+            <td>
+              <code>{{ origen(m) }}</code>
+              @if (m.routingKeyOriginal) { <div class="muted rk">{{ m.routingKeyOriginal }}</div> }
+            </td>
+            <td><span class="badge" [ngClass]="claseMotivo(m)">{{ motivo(m) }}</span></td>
+            <td title="Veces que el mensaje llegó a la DLQ (x-death count)">{{ intentos(m) }}</td>
+            <td class="muted">{{ fecha(m) ? (fecha(m) | date:'dd/MM/yyyy HH:mm:ss') : '—' }}</td>
+            <td class="resumen">{{ resumen(m) }}</td>
+          </tr>
+        } @empty {
+          <tr><td class="empty" colspan="5">✅ La DLQ está vacía.</td></tr>
+        }
+      </tbody>
+    </table>
+  </div>
+  @if (cantidadDlq > mensajesDlq.length) {
+    <p class="muted nota">Se muestran los primeros {{ mensajesDlq.length }} de {{ cantidadDlq }}.</p>
+  }
+</div>
