@@ -34,14 +34,17 @@ public class MensajeriaMonitor {
 
     private final AmqpAdmin amqpAdmin;
     private final MensajeriaMonitorProperties props;
+    /** Compartido con DlqAdminService: la DLQ no se cuenta mientras una inspección/reproceso la tiene tomada. */
+    private final DlqLock dlqLock;
 
     /** Alertas activas: clave estable (p. ej. "dlq", "acumulacion:<cola>") → alerta. */
     private final Map<String, Alerta> activas = new LinkedHashMap<>();
     private EstadoMensajeria ultimoEstado = new EstadoMensajeria(null, false, List.of(), List.of());
 
-    public MensajeriaMonitor(AmqpAdmin amqpAdmin, MensajeriaMonitorProperties props) {
+    public MensajeriaMonitor(AmqpAdmin amqpAdmin, MensajeriaMonitorProperties props, DlqLock dlqLock) {
         this.amqpAdmin = amqpAdmin;
         this.props = props;
+        this.dlqLock = dlqLock;
     }
 
     /** Solo corre si la programación está habilitada (ver SchedulingConfig). */
@@ -72,7 +75,7 @@ public class MensajeriaMonitor {
                             "[RECUPERADO] " + cola + " tiene consumidores nuevamente"));
                 }
             }
-            EstadoCola dlq = consultar(MANTENIMIENTO_DLQ, "dlq");
+            EstadoCola dlq = dlqLock.conLock(() -> consultar(MANTENIMIENTO_DLQ, "dlq"));
             colas.add(dlq);
             if (dlq.mensajes() > props.umbralDlq()) {
                 detectadas.put("dlq", new Alerta(

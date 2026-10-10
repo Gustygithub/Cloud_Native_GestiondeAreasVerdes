@@ -59,8 +59,8 @@
   <div class="cabecera sub-cabecera">
     <h3 class="sub">Mensajes fallidos (DLQ) <span class="muted">· {{ cantidadDlq }}</span></h3>
     <div class="acciones">
-      <button class="btn btn-primary btn-sm" (click)="reprocesarTodos()" [disabled]="ocupado || cantidadDlq === 0">Reprocesar todos</button>
-      <button class="btn btn-outline btn-sm btn-peligro" (click)="purgar()" [disabled]="ocupado || cantidadDlq === 0">Purgar</button>
+      <button class="btn btn-primary btn-sm" (click)="reprocesarTodos()" [disabled]="ocupado || !hayMensajesDlq">Reprocesar todos</button>
+      <button class="btn btn-outline btn-sm btn-peligro" (click)="purgar()" [disabled]="ocupado || !hayMensajesDlq">Purgar</button>
     </div>
   </div>
   <div class="table-wrap">

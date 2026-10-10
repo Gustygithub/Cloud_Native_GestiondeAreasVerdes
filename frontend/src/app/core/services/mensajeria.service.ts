@@ -23,6 +23,12 @@ export class MensajeriaService {
     return this.http.get<EstadoMensajeria>(`${this.baseUrl}/mensajeria/estado`);
   }
 
+  /** Cantidad de mensajes en la DLQ. */
+  contarDlq(): Observable<{ cola: string; mensajes: number }> {
+    if (this.demo) return of({ cola: 'areas.mantenimiento.dlq', mensajes: 0 }).pipe(delay(120));
+    return this.http.get<{ cola: string; mensajes: number }>(`${this.baseUrl}/dlq/count`);
+  }
+
   /** Lista mensajes de la DLQ sin consumirlos. */
   listarDlq(limit = 20): Observable<MensajeDlq[]> {
     if (this.demo) return of<MensajeDlq[]>([]).pipe(delay(120));

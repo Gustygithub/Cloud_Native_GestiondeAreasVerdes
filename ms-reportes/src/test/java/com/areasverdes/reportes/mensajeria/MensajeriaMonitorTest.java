@@ -33,7 +33,7 @@ class MensajeriaMonitorTest {
 
     @BeforeEach
     void setUp() {
-        monitor = new MensajeriaMonitor(amqpAdmin, new MensajeriaMonitorProperties(true, 30000, 0, 100, 1));
+        monitor = new MensajeriaMonitor(amqpAdmin, new MensajeriaMonitorProperties(true, 30000, 0, 100, 1), new DlqLock());
     }
 
     private void colas(int reportes, int consReportes, int notif, int consNotif, int dlq) {

@@ -31,6 +31,27 @@ describe('MensajeriaPanelComponent', () => {
     expect(component.simulacionDisponible).toBeFalse();
   });
 
+  it('pide el estado y el conteo antes que la lista, y habilita los botones si la lista tiene mensajes', () => {
+    // Al iniciar solo salen estado y conteo (y la simulación): la lista todavía no.
+    http.expectOne(r => r.url.endsWith('/dlq/simular-falla')).flush({ activo: false });
+    http.expectNone(r => r.url.endsWith('/admin/dlq') && r.method === 'GET');
+    http.expectOne(r => r.url.endsWith('/mensajeria/estado'))
+      .flush({ revisadoEn: null, brokerDisponible: true, colas: [], alertas: [] });
+    http.expectOne(r => r.url.endsWith('/dlq/count')).flush({ cola: 'areas.mantenimiento.dlq', mensajes: 0 });
+
+    // Recién ahora se pide la lista. Aunque el conteo haya dado 0, la lista trae 1 mensaje.
+    http.expectOne(r => r.url.endsWith('/admin/dlq') && r.method === 'GET').flush([{
+      messageId: null, contentType: 'application/json', body: { mantenimientoId: 1, estado: 'PROGRAMADO', reporteIds: [1] },
+      exchangeOriginal: 'areas.mantenimiento.exchange', routingKeyOriginal: 'mantenimiento.programado',
+      xDeath: [{ queue: 'reportes.mantenimiento.queue', reason: 'rejected', count: 1, time: null,
+                 exchange: 'areas.mantenimiento.exchange', routingKeys: ['mantenimiento.programado'] }]
+    }]);
+
+    expect(component.cantidadDlq).toBe(1);
+    expect(component.hayMensajesDlq).toBeTrue();
+    http.verify();
+  });
+
   it('resume un evento de mantenimiento y suma los intentos de x-death', () => {
     const m: MensajeDlq = {
       messageId: null, contentType: 'application/json',

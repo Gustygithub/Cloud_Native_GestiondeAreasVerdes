@@ -45,17 +45,23 @@ public class DlqAdminService {
     private final RabbitTemplate rabbitTemplate;
     private final AmqpAdmin rabbitAdmin;
     private final ObjectMapper objectMapper;
+    /** Compartido con MensajeriaMonitor: ningún conteo mientras haya mensajes fuera de la cola. */
+    private final DlqLock dlqLock;
 
-    public DlqAdminService(RabbitTemplate rabbitTemplate, AmqpAdmin rabbitAdmin, ObjectMapper objectMapper) {
+    public DlqAdminService(RabbitTemplate rabbitTemplate, AmqpAdmin rabbitAdmin, ObjectMapper objectMapper,
+                           DlqLock dlqLock) {
         this.rabbitTemplate = rabbitTemplate;
         this.rabbitAdmin = rabbitAdmin;
         this.objectMapper = objectMapper;
+        this.dlqLock = dlqLock;
     }
 
     /** Cantidad de mensajes listos en la DLQ (0 si la cola aún no existe). */
     public long contar() {
-        QueueInformation info = rabbitAdmin.getQueueInfo(MANTENIMIENTO_DLQ);
-        long cantidad = info == null ? 0 : info.getMessageCount();
+        long cantidad = dlqLock.conLock(() -> {
+            QueueInformation info = rabbitAdmin.getQueueInfo(MANTENIMIENTO_DLQ);
+            return info == null ? 0L : (long) info.getMessageCount();
+        });
         log.info("[DLQ] Consulta de cantidad: {} mensaje(s) en {}", cantidad, MANTENIMIENTO_DLQ);
         return cantidad;
     }
@@ -66,7 +72,7 @@ public class DlqAdminService {
      */
     public List<MensajeDlq> listar(int limit) {
         int maximo = acotar(limit);
-        List<MensajeDlq> mensajes = rabbitTemplate.execute(channel -> {
+        List<MensajeDlq> mensajes = dlqLock.conLock(() -> rabbitTemplate.execute(channel -> {
             List<Long> tomados = new ArrayList<>();
             List<MensajeDlq> leidos = new ArrayList<>();
             try {
@@ -82,7 +88,7 @@ public class DlqAdminService {
                 devolver(channel, tomados);
             }
             return leidos;
-        });
+        }));
         List<MensajeDlq> resultado = mensajes == null ? List.of() : mensajes;
         log.info("[DLQ] Inspección: {} mensaje(s) leído(s) sin consumir (límite {})", resultado.size(), maximo);
         return resultado;
@@ -100,7 +106,7 @@ public class DlqAdminService {
      */
     public ResultadoReproceso reprocesar(int limit) {
         int maximo = acotar(limit);
-        ResultadoReproceso resultado = rabbitTemplate.execute(channel -> {
+        ResultadoReproceso resultado = dlqLock.conLock(() -> rabbitTemplate.execute(channel -> {
             channel.confirmSelect();
             List<Long> aDevolver = new ArrayList<>();
             int reprocesados = 0;
@@ -143,7 +149,7 @@ public class DlqAdminService {
                 devolver(channel, aDevolver);
             }
             return new ResultadoReproceso(reprocesados, aDevolver.size());
-        });
+        }));
         ResultadoReproceso r = resultado == null ? new ResultadoReproceso(0, 0) : resultado;
         log.info("[DLQ] Reproceso terminado: {} reprocesado(s), {} devuelto(s) a la DLQ", r.reprocesados(), r.omitidos());
         return r;
@@ -151,7 +157,7 @@ public class DlqAdminService {
 
     /** Elimina todos los mensajes listos de la DLQ. */
     public int purgar() {
-        int eliminados = rabbitAdmin.purgeQueue(MANTENIMIENTO_DLQ);
+        int eliminados = dlqLock.conLock(() -> rabbitAdmin.purgeQueue(MANTENIMIENTO_DLQ));
         log.warn("[DLQ] Purga: {} mensaje(s) eliminado(s) de {}", eliminados, MANTENIMIENTO_DLQ);
         return eliminados;
     }

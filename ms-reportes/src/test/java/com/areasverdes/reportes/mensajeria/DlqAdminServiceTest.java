@@ -50,7 +50,7 @@ class DlqAdminServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new DlqAdminService(rabbitTemplate, rabbitAdmin, new ObjectMapper());
+        service = new DlqAdminService(rabbitTemplate, rabbitAdmin, new ObjectMapper(), new DlqLock());
     }
 
     /** Hace que rabbitTemplate.execute(callback) ejecute el callback con el canal simulado. */
