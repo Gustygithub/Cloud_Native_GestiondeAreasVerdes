@@ -29,18 +29,22 @@ validan el mismo JWT de Azure AD:
 | **ms-reportes** | `Ciudadano`, `Reporte` | `/api/reportes/**` |
 
 **Comunicación entre servicios (cross-service):** como los datos están repartidos, hay
-dos referencias por ID (no relaciones JPA): una se resuelve con HTTP síncrono y la otra
-con eventos asíncronos en RabbitMQ:
+dos referencias por ID (no relaciones JPA): una se resuelve con una consulta **síncrona**
+(Request/Reply sobre RabbitMQ, o HTTP) y la otra con eventos **asíncronos** en RabbitMQ:
 
-- Al **crear un reporte**, ms-reportes llama a ms-areas para validar que el área existe
-  y guardar su nombre como snapshot ([`AreasClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasClient.java)).
+- Al **crear un reporte**, ms-reportes consulta a ms-areas para validar que el área existe
+  y guardar su nombre como snapshot. Por defecto lo hace con
+  [mensajería síncrona (Request/Reply)](#mensajería-síncrona-requestreply)
+  ([`AreasRpcClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasRpcClient.java));
+  con `app.areas.consulta-modo=http` usa la llamada HTTP original
+  ([`AreasClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasClient.java)).
 - Al **programar/completar un mantenimiento**, ms-areas **publica un evento** en RabbitMQ y
   ms-reportes lo consume para cambiar el estado de los reportes asociados. Ver
   [Mensajería con RabbitMQ](#mensajería-con-rabbitmq). (Antes era una llamada HTTP con
   [`ReportesClient`](ms-areas/src/main/java/com/areasverdes/areas/client/ReportesClient.java),
   que se conserva pero ya no usa ese flujo).
 
-**Robustez de la llamada HTTP (Resilience4j):**
+**Robustez de la llamada HTTP (Resilience4j, modo `http`):**
 
 - **Timeouts** acotados en el `RestClient` (no se cuelga esperando al otro servicio).
 - **@Retry** con backoff: reintenta ante fallos transitorios (timeouts, 5xx).
@@ -227,7 +231,8 @@ Las **mismas** variables van en **los dos** servicios (ver los `application.yml`
 | `APP_PROFILE` | `local` (default, H2) o `prod` (Azure Database for PostgreSQL) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Solo si `APP_PROFILE=prod` |
 | `DB_SSLMODE` | Opcional; por defecto `require` (Azure exige SSL) |
-| `MS_AREAS_URL` | (ms-reportes) URL de ms-areas — default `http://localhost:8082` |
+| `MS_AREAS_URL` | (ms-reportes) URL de ms-areas — default `http://localhost:8082` (solo modo `http`) |
+| `AREAS_CONSULTA_MODO` | (ms-reportes) `rabbit` (default, Request/Reply) o `http` — ver [Request/Reply](#mensajería-síncrona-requestreply) |
 | `MS_REPORTES_URL` | (ms-areas) URL de ms-reportes — default `http://localhost:8081` |
 | `RABBITMQ_URL` | Broker AMQP — default `amqp://guest:guest@localhost:5672/` (ver [Mensajería](#mensajería-con-rabbitmq)) |
 
@@ -798,6 +803,136 @@ conectarse). Tené a mano los logs de ambos servicios.
 5. Panel de RabbitMQ → *Exchanges → reportes.events → Bindings*: los 4 bindings (dos de ellos a
    `areas.reportes.queue`).
 
+## Mensajería síncrona (Request/Reply)
+
+Al crear un reporte, ms-reportes necesita **esperar** la respuesta de ms-areas (¿existe el
+área?, ¿cómo se llama?) antes de guardar. Esa consulta, que antes era HTTP, ahora viaja por
+RabbitMQ con el patrón **Request/Reply (RPC)**: un mensaje de pedido y otro de respuesta,
+emparejados por `correlationId`.
+
+### Cómo funciona
+
+```
+  ms-reportes (cliente)                         RabbitMQ                          ms-areas (servidor)
+  ─────────────────────                         ────────                          ───────────────────
+  AreasRpcClient.obtenerArea(1)
+    convertSendAndReceiveAsType(...)
+    correlationId = d87f7138-…   (UUID propio)
+    replyTo       = amq.rabbitmq.reply-to  ──┐
+    expiration    = 3000 ms                  │
+                                             ▼
+                              areas.rpc.exchange (direct)
+                                  │ rk: area.consultar
+                                  ▼
+                              areas.consulta.queue (durable, SIN DLX) ─────▶ ConsultaAreaRpcServer
+                                                                              @RabbitListener que RETORNA
+                                                                              ConsultaAreaResponse
+                                                                                   │
+              ◀───── direct reply-to: la respuesta va directo al canal ─────────────┘
+                     del cliente, con el MISMO correlationId
+    ◀── respuesta en X ms  → AreaVerdeDto (id, nombre)
+    ◀── nada en 3000 ms   → null → ServicioNoDisponibleException → 503
+```
+
+- **Direct reply-to** (el mecanismo por defecto de Spring AMQP): `replyTo` es la pseudo-cola
+  `amq.rabbitmq.reply-to`; el broker entrega la respuesta directamente al canal del cliente, sin
+  crear una cola de respuesta por pedido.
+- **correlationId**: `AreasRpcClient` pone un UUID por pedido (`RabbitTemplate` con
+  `userCorrelationId=true`) y ms-areas lo registra, así que el mismo id aparece en los logs de
+  ambos servicios. Spring AMQP lo copia a la respuesta automáticamente.
+- **Timeout**: `spring.rabbitmq.template.reply-timeout: 3000ms`. Si no hay respuesta,
+  `convertSendAndReceive` devuelve `null` y el cliente lanza `ServicioNoDisponibleException`,
+  la misma excepción del cliente HTTP → **503**, el contrato de la API no cambia.
+- **Expiración por mensaje** = timeout: si nadie toma el pedido en 3 s, el broker lo descarta.
+  ms-areas nunca procesa consultas que el cliente ya abandonó (sin esto, al volver ms-areas
+  respondería pedidos viejos que nadie espera).
+- **Sin DLX en `areas.consulta.queue`**: en RPC los errores se **responden**. El servidor nunca
+  lanza excepciones al broker: un área inexistente responde `existe=false`, y un error interno
+  `errorInterno=true` con un `motivo`. Tampoco depende del JWT: es tráfico interno.
+
+**Contrato** (`ConsultaAreaRequest(areaVerdeId)` → `ConsultaAreaResponse`):
+
+| Respuesta de ms-areas | ms-reportes | HTTP |
+|---|---|---|
+| `existe=true`, `disponibleParaReportes=true` | Crea el reporte con el nombre recibido | 201 |
+| `existe=false` | `EntityNotFoundException` | 404 (igual que con HTTP) |
+| `errorInterno=true` | `ServicioNoDisponibleException` | 503 |
+| sin respuesta en 3 s / broker caído | `ServicioNoDisponibleException` | 503 |
+| `existe=true`, `disponibleParaReportes=false` | `AreaNoDisponibleException` | 409 |
+
+> La regla de validación es **la misma que con HTTP**: `GET /api/areas-verdes/{id}` devuelve el
+> área en cualquier estado, así que solo se rechaza un área **inexistente**; una `INACTIVA` o
+> `EN_MANTENIMIENTO` sigue aceptando reportes (`disponibleParaReportes = existe`). Si se quiere
+> endurecer, se cambia en `ConsultaAreaRpcServer.disponibilidad()` y el 409 ya está cableado.
+
+**Elegir el modo** (para comparar): `app.areas.consulta-modo` en `ms-reportes/.../application.yml`
+o la variable `AREAS_CONSULTA_MODO`: `rabbit` (por defecto) o `http`. Ambos implementan la
+interfaz `ValidadorArea`; `ValidadorAreaConfig` inyecta uno u otro en `ReporteService`. Al
+arrancar se registra cuál quedó: `[RPC] Validación de áreas al crear reportes: modo 'rabbit' ...`.
+
+`areas.consulta.queue` está en `mensajeria.monitor.colas-trabajo`: aparece en el panel de
+Mensajería y alerta si queda **sin consumidores** (ms-areas caído = las validaciones van a dar
+timeout).
+
+### Síncrono vs. asíncrono: cuándo usar cada uno
+
+| | Request/Reply (síncrono) | Eventos (asíncrono) |
+|---|---|---|
+| **Ejemplo en el proyecto** | Validar el área al crear un reporte | Programar/completar un mantenimiento; eventos de reportes |
+| **Acoplamiento temporal** | Alto: el servidor **tiene que estar arriba** en ese momento | Bajo: el consumidor puede estar caído; el mensaje espera en la cola durable |
+| **Latencia para el usuario** | La de la consulta (ms) y, si falla, hasta el timeout (3 s) | Respuesta inmediata; el efecto llega después (consistencia eventual) |
+| **Si el otro servicio cae** | El pedido falla rápido con 503 (y se descarta por expiración) | No se pierde nada: se procesa al volver (o va a la DLQ si falla) |
+| **Usarlo cuando…** | Se necesita la respuesta **para decidir ahora** (validar, consultar un dato) | Se avisa que **algo pasó** y no hace falta esperar el resultado |
+
+RPC sobre RabbitMQ frente a HTTP: mismo acoplamiento temporal (sigue siendo síncrono), pero no
+hace falta conocer la URL de ms-areas ni exponerla, los pedidos se reparten solos entre varias
+instancias de ms-areas que consuman la misma cola, y el broker descarta lo vencido. A cambio, el
+broker pasa a ser una dependencia más del camino síncrono.
+
+### Guion de demo
+
+Requisitos: `docker compose up -d`, ms-reportes y ms-areas **con este código** (si estaban
+corriendo, reinicialos: `areas.rpc.exchange` y `areas.consulta.queue` los declara ms-areas al
+conectarse) y el frontend. Tené a mano los logs de ambos servicios.
+
+1. **Crear un reporte → mismo `correlationId` en los dos servicios.** Como Ciudadano, creá un reporte.
+   - ms-reportes: `[RPC] Consulta área #1 → respuesta en 12 ms (correlationId d87f7138-…)`
+   - ms-areas: `[RPC] areas.consulta.queue respondió área #1 (existe=true, disponible=true) correlationId=d87f7138-…`
+   - El primer pedido tarda más (conexiones en frío); los siguientes, pocos ms.
+2. **ms-areas detenido → 503 tras 3 s.** Abrí el formulario de nuevo reporte y elegí el área
+   **antes** de detener ms-areas (la lista de áreas se carga desde ms-areas). Detené ms-areas y
+   enviá el formulario.
+   - La creación tarda ~3 s y responde **503**: "El servicio de áreas verdes no respondió a tiempo".
+   - ms-reportes: `[RPC] Timeout consultando área #1 tras 3000 ms`.
+   - Panel de RabbitMQ: el pedido estuvo en `areas.consulta.queue` y desapareció a los 3 s (expiró);
+     al volver ms-areas **no** lo procesa.
+   - Opcional: con `AREAS_CONSULTA_MODO=http` el mismo escenario también da 503 (por Resilience4j).
+3. **Contraste asíncrono: ms-reportes detenido → el mensaje espera.** Volvé a levantar ms-areas y
+   detené ms-reportes. Como Admin, **completá un mantenimiento** (lo atiende ms-areas).
+   - ms-areas responde enseguida: el mantenimiento queda `COMPLETADO` y el área `ACTIVA`.
+   - Panel de RabbitMQ: `reportes.mantenimiento.queue` y `notificaciones.completado.queue` muestran
+     1 mensaje cada una, **esperando**.
+   - Levantá ms-reportes: procesa los mensajes pendientes (`[RabbitMQ] reportes.mantenimiento.queue
+     recibió mantenimiento #N en estado COMPLETADO` y `[NOTIFICACIÓN] ...`) y los reportes pasan a `RESUELTO`.
+   - Conclusión: con Request/Reply, un servicio caído es un **error inmediato**; con eventos, es
+     solo una **demora**.
+
+### Prueba contra el broker real (opcional)
+
+`AreasRpcBrokerIT` usa el `AreasRpcClient` real contra RabbitMQ. No corre con `mvn test`:
+
+```bash
+# con ms-areas levantado: responde el área 1 y rechaza la 9999
+cd ms-reportes && mvn test -Dtest='AreasRpcBrokerIT#conMsAreas*' -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+# con ms-areas detenido: timeout y ServicioNoDisponibleException a los ~3 s
+cd ms-reportes && mvn test -Dtest='AreasRpcBrokerIT#sinMsAreas*' -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+Un test de integración del flujo completo **sin** broker no es viable: direct reply-to necesita un
+RabbitMQ real para devolver la respuesta. Sin broker, los tests unitarios cubren el servidor
+(`ConsultaAreaRpcServerTest`), el cliente (`AreasRpcClientTest`) y la elección del modo
+(`ValidadorAreaConfigTest`).
+
 ## Despliegue en la nube
 
 Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
@@ -830,7 +965,7 @@ Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
 ## Tests
 
 ```bash
-cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor + Pub/Sub
-cd ms-areas    && mvn test   # JUnit: mantenimientos + publicación tras el commit + suscriptor Pub/Sub
+cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor + Pub/Sub + cliente RPC
+cd ms-areas    && mvn test   # JUnit: mantenimientos + publicación tras el commit + suscriptor Pub/Sub + servidor RPC
 cd frontend    && npm test   # Karma/Jasmine
 ```

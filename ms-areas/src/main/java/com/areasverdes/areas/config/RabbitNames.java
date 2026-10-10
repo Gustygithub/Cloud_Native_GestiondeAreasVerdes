@@ -30,6 +30,13 @@ public final class RabbitNames {
     public static final String MANTENIMIENTO_DLX = "areas.mantenimiento.dlx";
     public static final String RK_DEAD_LETTER = "mantenimiento.dead";
 
+    // ---------- Request/Reply (RPC): consulta síncrona de áreas (ms-areas es el SERVIDOR) ----------
+
+    public static final String AREAS_RPC_EXCHANGE = "areas.rpc.exchange";
+    /** Sin DLX a propósito: en RPC los errores se RESPONDEN al cliente, no se encolan. */
+    public static final String AREAS_CONSULTA_QUEUE = "areas.consulta.queue";
+    public static final String RK_AREA_CONSULTAR = "area.consultar";
+
     private RabbitNames() {
     }
 }

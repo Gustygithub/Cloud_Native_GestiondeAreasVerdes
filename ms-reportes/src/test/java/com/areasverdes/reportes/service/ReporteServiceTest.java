@@ -1,7 +1,7 @@
 package com.areasverdes.reportes.service;
 
 import com.areasverdes.reportes.client.AreaVerdeDto;
-import com.areasverdes.reportes.client.AreasClient;
+import com.areasverdes.reportes.client.ValidadorArea;
 import com.areasverdes.reportes.dto.ReporteRequest;
 import com.areasverdes.reportes.entity.CategoriaReporte;
 import com.areasverdes.reportes.entity.Ciudadano;
@@ -36,7 +36,7 @@ class ReporteServiceTest {
     @Mock
     private CiudadanoRepository ciudadanoRepository;
     @Mock
-    private AreasClient areasClient;
+    private ValidadorArea validadorArea;
     @Mock
     private ApplicationEventPublisher eventPublisher;
 
@@ -52,7 +52,7 @@ class ReporteServiceTest {
 
     @Test
     void creaCiudadanoNuevoSiNoExisteElEmail() {
-        when(areasClient.obtenerArea(1L)).thenReturn(area);
+        when(validadorArea.obtenerArea(1L)).thenReturn(area);
         when(ciudadanoRepository.findByEmail("nueva@example.com")).thenReturn(Optional.empty());
         when(ciudadanoRepository.save(any(Ciudadano.class))).thenAnswer(inv -> inv.getArgument(0));
         when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -75,7 +75,7 @@ class ReporteServiceTest {
         Ciudadano existente = new Ciudadano("Ana Torres", "ana@example.com", null);
         existente.setId(5L);
 
-        when(areasClient.obtenerArea(1L)).thenReturn(area);
+        when(validadorArea.obtenerArea(1L)).thenReturn(area);
         when(ciudadanoRepository.findByEmail("ana@example.com")).thenReturn(Optional.of(existente));
         when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -112,7 +112,7 @@ class ReporteServiceTest {
 
     @Test
     void crearReportePublicaReporteCreadoConLaCategoriaEnMinuscula() {
-        when(areasClient.obtenerArea(1L)).thenReturn(area);
+        when(validadorArea.obtenerArea(1L)).thenReturn(area);
         when(ciudadanoRepository.findByEmail("ana@example.com"))
                 .thenReturn(Optional.of(new Ciudadano("Ana", "ana@example.com", null)));
         when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));

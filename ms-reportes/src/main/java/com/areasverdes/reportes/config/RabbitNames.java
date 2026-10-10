@@ -37,6 +37,14 @@ public final class RabbitNames {
     public static final String AUDITORIA_REPORTES_QUEUE = "auditoria.reportes.queue";
     public static final String BK_AUDITORIA = "reporte.#";
 
+    // ---------- Request/Reply (RPC): consulta síncrona de áreas (ms-reportes es el CLIENTE) ----------
+
+    /** Exchange y routing key del servidor RPC de ms-areas (deben coincidir con sus RabbitNames). */
+    public static final String AREAS_RPC_EXCHANGE = "areas.rpc.exchange";
+    public static final String RK_AREA_CONSULTAR = "area.consultar";
+    /** Cola del servidor RPC (la declara ms-areas); acá solo se usa para monitorearla. */
+    public static final String AREAS_CONSULTA_QUEUE = "areas.consulta.queue";
+
     private RabbitNames() {
     }
 }

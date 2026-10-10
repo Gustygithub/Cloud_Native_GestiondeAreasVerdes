@@ -1,7 +1,7 @@
 package com.areasverdes.reportes.service;
 
 import com.areasverdes.reportes.client.AreaVerdeDto;
-import com.areasverdes.reportes.client.AreasClient;
+import com.areasverdes.reportes.client.ValidadorArea;
 import com.areasverdes.reportes.dto.ReporteRequest;
 import com.areasverdes.reportes.entity.Ciudadano;
 import com.areasverdes.reportes.entity.EstadoReporte;
@@ -21,24 +21,25 @@ public class ReporteService {
 
     private final ReporteRepository reporteRepository;
     private final CiudadanoRepository ciudadanoRepository;
-    private final AreasClient areasClient;
+    /** RPC sobre RabbitMQ o HTTP, según app.areas.consulta-modo (ver ValidadorAreaConfig). */
+    private final ValidadorArea validadorArea;
     /** Eventos de dominio: ReporteEventRelay los publica en RabbitMQ tras el commit. */
     private final ApplicationEventPublisher eventPublisher;
 
     public ReporteService(ReporteRepository reporteRepository,
                            CiudadanoRepository ciudadanoRepository,
-                           AreasClient areasClient,
+                           ValidadorArea validadorArea,
                            ApplicationEventPublisher eventPublisher) {
         this.reporteRepository = reporteRepository;
         this.ciudadanoRepository = ciudadanoRepository;
-        this.areasClient = areasClient;
+        this.validadorArea = validadorArea;
         this.eventPublisher = eventPublisher;
     }
 
     @Transactional
     public Reporte crearReporte(ReporteRequest request, String email, String nombre) {
         // Valida contra ms-areas que el área exista y toma su nombre (snapshot).
-        AreaVerdeDto area = areasClient.obtenerArea(request.getAreaVerdeId());
+        AreaVerdeDto area = validadorArea.obtenerArea(request.getAreaVerdeId());
 
         Ciudadano ciudadano = ciudadanoRepository.findByEmail(email)
                 .orElseGet(() -> ciudadanoRepository.save(new Ciudadano(nombre, email, null)));

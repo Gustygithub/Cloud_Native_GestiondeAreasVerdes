@@ -6,6 +6,10 @@ spring:
   # Broker RabbitMQ: ms-reportes consume eventos de mantenimiento (consumidor).
   rabbitmq:
     addresses: ${RABBITMQ_URL:amqp://guest:guest@localhost:5672/}
+    # Request/Reply (AreasRpcClient): cuánto se espera la respuesta de ms-areas antes de dar timeout (→ 503).
+    # El mismo valor se usa como expiración de cada solicitud.
+    template:
+      reply-timeout: 3000ms
     listener:
       simple:
         acknowledge-mode: auto
@@ -35,6 +39,7 @@ mensajeria:
       - areas.reportes.queue          # suscriptor de ms-areas (reporte.creado.*)
       - cuadrilla.poda.queue          # suscriptor de ms-reportes (reporte.creado.poda)
       - auditoria.reportes.queue      # suscriptor de ms-reportes (reporte.#)
+      - areas.consulta.queue          # servidor RPC de ms-areas (Request/Reply)
 
 security:
   jwt:
@@ -43,7 +48,13 @@ security:
     issuer-uri: ${AZURE_ISSUER_URI:}
     audience: ${AZURE_API_CLIENT_ID:CHANGE_ME}
 
-# URL del microservicio de áreas (para validar el área al crear un reporte).
+# Cómo se valida el área al crear un reporte: "rabbit" (Request/Reply sobre RabbitMQ, por defecto)
+# o "http" (AreasClient: REST + Resilience4j). Sirve para comparar ambos modos en la demo.
+app:
+  areas:
+    consulta-modo: ${AREAS_CONSULTA_MODO:rabbit}
+
+# URL del microservicio de áreas (validación en modo http).
 services:
   ms-areas:
     base-url: ${MS_AREAS_URL:http://localhost:8082}

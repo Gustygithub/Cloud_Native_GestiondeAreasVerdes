@@ -93,6 +93,24 @@ public class RabbitMQConfig {
                 .build();
     }
 
+    // ---------- Servidor RPC (Request/Reply) ----------
+
+    @Bean
+    public DirectExchange areasRpcExchange() {
+        return ExchangeBuilder.directExchange(RabbitNames.AREAS_RPC_EXCHANGE).durable(true).build();
+    }
+
+    /** Durable y SIN dead-letter: una consulta que falla se responde con existe=false / motivo. */
+    @Bean
+    public Queue areasConsultaQueue() {
+        return QueueBuilder.durable(RabbitNames.AREAS_CONSULTA_QUEUE).build();
+    }
+
+    @Bean
+    public Binding areasConsultaBinding() {
+        return BindingBuilder.bind(areasConsultaQueue()).to(areasRpcExchange()).with(RabbitNames.RK_AREA_CONSULTAR);
+    }
+
     /** Dos bindings a la MISMA cola: agregar un binding no cambia los argumentos de la cola. */
     @Bean
     public Binding areasReportesCreadosBinding() {

@@ -139,12 +139,11 @@ class ReportesPendientesIntegrationTest {
                 .containsEntry("x-dead-letter-exchange", "areas.mantenimiento.dlx")
                 .containsEntry("x-dead-letter-routing-key", "mantenimiento.dead");
 
-        assertThat(bindings).allSatisfy(b -> {
-            assertThat(b.getExchange()).isEqualTo("reportes.events");
-            assertThat(b.getDestination()).isEqualTo("areas.reportes.queue");
-        });
+        List<Binding> deLaCola = bindings.stream()
+                .filter(b -> b.getDestination().equals(RabbitNames.AREAS_REPORTES_QUEUE)).toList();
+        assertThat(deLaCola).allSatisfy(b -> assertThat(b.getExchange()).isEqualTo("reportes.events"));
         // Deben coincidir con los que usa TopicBindingsTest en ms-reportes.
-        assertThat(bindings).extracting(Binding::getRoutingKey)
+        assertThat(deLaCola).extracting(Binding::getRoutingKey)
                 .containsExactlyInAnyOrder("reporte.creado.*", "reporte.resuelto.*");
     }
 }

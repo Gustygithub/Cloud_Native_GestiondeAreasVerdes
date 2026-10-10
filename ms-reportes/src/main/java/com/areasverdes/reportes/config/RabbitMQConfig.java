@@ -65,8 +65,12 @@ public class RabbitMQConfig {
                                          ConnectionFactory connectionFactory,
                                          MessageConverter jsonMessageConverter) {
         RabbitTemplate template = new RabbitTemplate();
-        configurer.configure(template, connectionFactory);
+        configurer.configure(template, connectionFactory);  // incluye spring.rabbitmq.template.reply-timeout
         template.setMessageConverter(jsonMessageConverter);
+        // Request/Reply: usar el correlationId que pone AreasRpcClient (un UUID por solicitud) en vez de
+        // uno interno, para poder registrar el MISMO id en el cliente y en el servidor. No afecta a los
+        // envíos sin respuesta (convertAndSend).
+        template.setUserCorrelationId(true);
         return template;
     }
 

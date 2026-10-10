@@ -1,7 +1,7 @@
 package com.areasverdes.reportes.event;
 
 import com.areasverdes.reportes.client.AreaVerdeDto;
-import com.areasverdes.reportes.client.AreasClient;
+import com.areasverdes.reportes.client.AreasRpcClient;
 import com.areasverdes.reportes.dto.ReporteRequest;
 import com.areasverdes.reportes.entity.CategoriaReporte;
 import com.areasverdes.reportes.entity.EstadoReporte;
@@ -37,14 +37,15 @@ class ReporteEventAfterCommitTest {
 
     @MockBean private RabbitTemplate rabbitTemplate;
     @MockBean private JwtDecoder jwtDecoder;
-    @MockBean private AreasClient areasClient;
+    /** Modo por defecto ("rabbit"): ReporteService valida con AreasRpcClient. */
+    @MockBean private AreasRpcClient areasRpcClient;
 
     @Autowired private ReporteService reporteService;
     @Autowired private TransactionTemplate transactionTemplate;
 
     @BeforeEach
     void setUp() {
-        when(areasClient.obtenerArea(1L)).thenReturn(new AreaVerdeDto(1L, "Plaza de Armas", "Centro", "PLAZA", "ACTIVA"));
+        when(areasRpcClient.obtenerArea(1L)).thenReturn(new AreaVerdeDto(1L, "Plaza de Armas", "Centro", "PLAZA", "ACTIVA"));
     }
 
     private static ReporteRequest request(CategoriaReporte categoria) {

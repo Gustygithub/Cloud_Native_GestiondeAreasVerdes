@@ -1,6 +1,7 @@
 package com.areasverdes.reportes.controller;
 
 import com.areasverdes.reportes.client.ServicioNoDisponibleException;
+import com.areasverdes.reportes.rpc.AreaNoDisponibleException;
 import com.areasverdes.reportes.service.ReporteNotFoundException;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.amqp.AmqpException;
@@ -27,6 +28,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ServicioNoDisponibleException.class)
     public ResponseEntity<Map<String, Object>> servicioNoDisponible(ServicioNoDisponibleException ex) {
         return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    /** El área existe pero no admite reportes (validación por RPC). */
+    @ExceptionHandler(AreaNoDisponibleException.class)
+    public ResponseEntity<Map<String, Object>> areaNoDisponible(AreaNoDisponibleException ex) {
+        return errorResponse(HttpStatus.CONFLICT, ex.getMessage());
     }
 
     /** Broker RabbitMQ caído o inaccesible (endpoints de administración de mensajería). */
