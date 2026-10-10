@@ -67,7 +67,8 @@ class DlqLockConcurrenciaTest {
         DlqLock lock = new DlqLock();
         DlqAdminService service = new DlqAdminService(rabbitTemplate, amqpAdmin, new ObjectMapper(), lock);
         MensajeriaMonitor monitor = new MensajeriaMonitor(amqpAdmin,
-                new MensajeriaMonitorProperties(true, 30000, 0, 100, 1), lock);
+                new MensajeriaMonitorProperties(true, 30000, 0, 100, 1,
+                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), lock);
 
         CountDownLatch inspeccionEnCurso = new CountDownLatch(1);
         CountDownLatch liberarInspeccion = new CountDownLatch(1);

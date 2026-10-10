@@ -6,6 +6,7 @@ import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.ExchangeBuilder;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
+import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -30,6 +31,16 @@ import static com.areasverdes.reportes.config.RabbitNames.*;
  *     └─ mantenimiento.completado ─→ notificaciones.completado.queue
  *
  *   Mensajes rechazados en cualquiera de las dos colas → areas.mantenimiento.dlx → areas.mantenimiento.dlq
+ *
+ * Publish/Subscribe de reportes (ms-reportes es productor y también suscriptor):
+ *
+ *   reportes.events (topic)
+ *     ├─ reporte.creado.poda ─→ cuadrilla.poda.queue
+ *     ├─ reporte.#           ─→ auditoria.reportes.queue
+ *     ├─ reporte.creado.*    ─→ areas.reportes.queue   (la declara ms-areas)
+ *     └─ reporte.resuelto.*  ─→ areas.reportes.queue   (segundo binding de la misma cola)
+ *
+ *   Sus colas también hacen dead-letter al mismo DLX → la DLQ del panel de Mensajería.
  */
 @Configuration
 public class RabbitMQConfig {
@@ -136,5 +147,42 @@ public class RabbitMQConfig {
         return BindingBuilder.bind(notificacionesCompletadoQueue())
                 .to(mantenimientoExchange())
                 .with(RK_MANTENIMIENTO_COMPLETADO);
+    }
+
+    // ---------- Publish/Subscribe de reportes (TOPIC exchange, productor) ----------
+
+    @Bean
+    public TopicExchange reportesEventsExchange() {
+        return ExchangeBuilder.topicExchange(REPORTES_EVENTS_EXCHANGE).durable(true).build();
+    }
+
+    // ---------- Suscriptores propios de ms-reportes (dead letter → la misma DLQ del panel) ----------
+
+    @Bean
+    public Queue cuadrillaPodaQueue() {
+        return QueueBuilder.durable(CUADRILLA_PODA_QUEUE)
+                .deadLetterExchange(MANTENIMIENTO_DLX)
+                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .build();
+    }
+
+    @Bean
+    public Queue auditoriaReportesQueue() {
+        return QueueBuilder.durable(AUDITORIA_REPORTES_QUEUE)
+                .deadLetterExchange(MANTENIMIENTO_DLX)
+                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .build();
+    }
+
+    /** Solo reportes nuevos de PODA (coincidencia exacta de las 3 palabras). */
+    @Bean
+    public Binding cuadrillaPodaBinding() {
+        return BindingBuilder.bind(cuadrillaPodaQueue()).to(reportesEventsExchange()).with(BK_CUADRILLA_PODA);
+    }
+
+    /** reporte.# → todo lo que empiece con "reporte." (creado y resuelto, cualquier categoría). */
+    @Bean
+    public Binding auditoriaReportesBinding() {
+        return BindingBuilder.bind(auditoriaReportesQueue()).to(reportesEventsExchange()).with(BK_AUDITORIA);
     }
 }

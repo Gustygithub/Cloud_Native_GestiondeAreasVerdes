@@ -22,6 +22,21 @@ public final class RabbitNames {
     /** Routing key con la que los mensajes rechazados llegan al DLX. */
     public static final String RK_DEAD_LETTER = "mantenimiento.dead";
 
+    // ---------- Publish/Subscribe de reportes (TOPIC exchange) ----------
+
+    /** Topic exchange donde ms-reportes publica los eventos de reportes. */
+    public static final String REPORTES_EVENTS_EXCHANGE = "reportes.events";
+    /** Prefijos de routing key: se completan con la categoría en minúscula (reporte.creado.poda). */
+    public static final String RK_REPORTE_CREADO_PREFIJO = "reporte.creado.";
+    public static final String RK_REPORTE_RESUELTO_PREFIJO = "reporte.resuelto.";
+
+    /** Suscriptor: cuadrilla de poda. Solo reportes NUEVOS de categoría PODA. */
+    public static final String CUADRILLA_PODA_QUEUE = "cuadrilla.poda.queue";
+    public static final String BK_CUADRILLA_PODA = "reporte.creado.poda";
+    /** Suscriptor: auditoría. TODOS los eventos de reportes (# = cero o más palabras). */
+    public static final String AUDITORIA_REPORTES_QUEUE = "auditoria.reportes.queue";
+    public static final String BK_AUDITORIA = "reporte.#";
+
     private RabbitNames() {
     }
 }

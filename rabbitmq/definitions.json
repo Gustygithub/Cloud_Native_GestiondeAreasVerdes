@@ -35,7 +35,7 @@
     {
       "vhost": "/",
       "name": "retencion-trabajo",
-      "pattern": "^(reportes\\.mantenimiento|notificaciones\\.completado)\\.queue$",
+      "pattern": "^(reportes\\.mantenimiento|notificaciones\\.completado|areas\\.reportes|cuadrilla\\.poda|auditoria\\.reportes)\\.queue$",
       "apply-to": "queues",
       "priority": 0,
       "definition": {

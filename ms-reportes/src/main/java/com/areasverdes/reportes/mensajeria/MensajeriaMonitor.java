@@ -14,8 +14,6 @@ import java.util.List;
 import java.util.Map;
 
 import static com.areasverdes.reportes.config.RabbitNames.MANTENIMIENTO_DLQ;
-import static com.areasverdes.reportes.config.RabbitNames.NOTIFICACIONES_COMPLETADO_QUEUE;
-import static com.areasverdes.reportes.config.RabbitNames.REPORTES_MANTENIMIENTO_QUEUE;
 
 /**
  * Revisa periódicamente las colas de mantenimiento y registra alertas en el log.
@@ -29,7 +27,6 @@ public class MensajeriaMonitor {
 
     private static final Logger log = LoggerFactory.getLogger(MensajeriaMonitor.class);
 
-    static final List<String> COLAS_DE_TRABAJO = List.of(REPORTES_MANTENIMIENTO_QUEUE, NOTIFICACIONES_COMPLETADO_QUEUE);
     private static final String CLAVE_BROKER = "broker";
 
     private final AmqpAdmin amqpAdmin;
@@ -61,7 +58,7 @@ public class MensajeriaMonitor {
         boolean brokerDisponible = true;
 
         try {
-            for (String cola : COLAS_DE_TRABAJO) {
+            for (String cola : props.colasTrabajo()) {
                 EstadoCola estado = consultar(cola, "trabajo");
                 colas.add(estado);
                 if (estado.mensajes() > props.umbralAcumulacion()) {

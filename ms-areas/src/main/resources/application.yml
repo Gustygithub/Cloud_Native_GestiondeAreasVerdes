@@ -3,9 +3,21 @@ spring:
     name: ms-areas
   profiles:
     active: ${APP_PROFILE:local}
-  # Broker RabbitMQ: ms-areas publica eventos de mantenimiento (productor).
+  # Broker RabbitMQ: ms-areas publica eventos de mantenimiento (productor) y consume
+  # eventos de reportes (suscriptor Pub/Sub). Misma política de consumo que ms-reportes.
   rabbitmq:
     addresses: ${RABBITMQ_URL:amqp://guest:guest@localhost:5672/}
+    listener:
+      simple:
+        acknowledge-mode: auto
+        prefetch: 10
+        # Un mensaje que agota los reintentos NO se reencola: va al DLX → DLQ.
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2
 
 server:
   port: ${SERVER_PORT:8082}

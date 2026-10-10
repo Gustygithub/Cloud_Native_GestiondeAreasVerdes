@@ -12,6 +12,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.net.ConnectException;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -33,7 +34,8 @@ class MensajeriaMonitorTest {
 
     @BeforeEach
     void setUp() {
-        monitor = new MensajeriaMonitor(amqpAdmin, new MensajeriaMonitorProperties(true, 30000, 0, 100, 1), new DlqLock());
+        monitor = new MensajeriaMonitor(amqpAdmin, new MensajeriaMonitorProperties(true, 30000, 0, 100, 1,
+                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), new DlqLock());
     }
 
     private void colas(int reportes, int consReportes, int notif, int consNotif, int dlq) {

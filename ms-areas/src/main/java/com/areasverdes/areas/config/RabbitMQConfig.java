@@ -1,10 +1,17 @@
 package com.areasverdes.areas.config;
 
+import org.springframework.amqp.core.Binding;
+import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.ExchangeBuilder;
+import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.QueueBuilder;
+import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
+import org.springframework.amqp.support.converter.Jackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.boot.autoconfigure.amqp.RabbitTemplateConfigurer;
@@ -13,16 +20,29 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * RabbitMQ en ms-areas (productor). Los mensajes viajan como JSON para que ms-reportes
- * los lea sin compartir clases Java. El productor solo declara el exchange: no conoce
- * qué colas lo escuchan (eso lo decide cada consumidor con sus bindings).
+ * RabbitMQ en ms-areas. Los mensajes viajan como JSON para no compartir clases Java.
+ *
+ * - Productor de mantenimientos: solo declara su exchange; no conoce qué colas lo escuchan.
+ * - Suscriptor de reportes (Pub/Sub): declara SU cola "areas.reportes.queue" enlazada con
+ *   "reporte.creado.*" y "reporte.resuelto.*" al topic exchange de ms-reportes. Exchange y DLX se declaran también acá
+ *   (idempotente) para que la cola funcione aunque ms-areas arranque primero.
  */
 @Configuration
 public class RabbitMQConfig {
 
+    /**
+     * JSON con tipo INFERIDO: ms-reportes manda en __TypeId__ su propia clase
+     * (com.areasverdes.reportes.event.ReporteEvent), que acá no existe. Con INFERRED se
+     * deserializa al tipo del parámetro del @RabbitListener.
+     */
     @Bean
     public MessageConverter jsonMessageConverter() {
-        return new Jackson2JsonMessageConverter();
+        Jackson2JsonMessageConverter converter = new Jackson2JsonMessageConverter();
+        DefaultJackson2JavaTypeMapper typeMapper = new DefaultJackson2JavaTypeMapper();
+        typeMapper.setTypePrecedence(Jackson2JavaTypeMapper.TypePrecedence.INFERRED);
+        typeMapper.setTrustedPackages("com.areasverdes.areas.event");
+        converter.setJavaTypeMapper(typeMapper);
+        return converter;
     }
 
     /** Parte de la config de Boot (spring.rabbitmq.*) y fuerza el converter JSON. */
@@ -50,5 +70,37 @@ public class RabbitMQConfig {
     @Bean
     public DirectExchange mantenimientoExchange() {
         return ExchangeBuilder.directExchange(RabbitNames.MANTENIMIENTO_EXCHANGE).durable(true).build();
+    }
+
+    // ---------- Suscriptor Pub/Sub de reportes ----------
+
+    @Bean
+    public TopicExchange reportesEventsExchange() {
+        return ExchangeBuilder.topicExchange(RabbitNames.REPORTES_EVENTS_EXCHANGE).durable(true).build();
+    }
+
+    /** Mismo DLX (direct, durable) que declara ms-reportes; declararlo de nuevo no cambia nada. */
+    @Bean
+    public DirectExchange mantenimientoDeadLetterExchange() {
+        return ExchangeBuilder.directExchange(RabbitNames.MANTENIMIENTO_DLX).durable(true).build();
+    }
+
+    @Bean
+    public Queue areasReportesQueue() {
+        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_QUEUE)
+                .deadLetterExchange(RabbitNames.MANTENIMIENTO_DLX)
+                .deadLetterRoutingKey(RabbitNames.RK_DEAD_LETTER)
+                .build();
+    }
+
+    /** Dos bindings a la MISMA cola: agregar un binding no cambia los argumentos de la cola. */
+    @Bean
+    public Binding areasReportesCreadosBinding() {
+        return BindingBuilder.bind(areasReportesQueue()).to(reportesEventsExchange()).with(RabbitNames.BK_AREAS_REPORTES_CREADOS);
+    }
+
+    @Bean
+    public Binding areasReportesResueltosBinding() {
+        return BindingBuilder.bind(areasReportesQueue()).to(reportesEventsExchange()).with(RabbitNames.BK_AREAS_REPORTES_RESUELTOS);
     }
 }

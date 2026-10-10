@@ -29,6 +29,12 @@ mensajeria:
     umbral-dlq: 0                # alerta si la DLQ tiene MÁS de N mensajes
     umbral-acumulacion: 100      # alerta si una cola de trabajo tiene MÁS de N mensajes
     min-consumidores: 1          # alerta si una cola de trabajo tiene MENOS de N consumidores
+    colas-trabajo:               # colas que se vigilan y aparecen en el panel (la DLQ se vigila siempre)
+      - reportes.mantenimiento.queue
+      - notificaciones.completado.queue
+      - areas.reportes.queue          # suscriptor de ms-areas (reporte.creado.*)
+      - cuadrilla.poda.queue          # suscriptor de ms-reportes (reporte.creado.poda)
+      - auditoria.reportes.queue      # suscriptor de ms-reportes (reporte.#)
 
 security:
   jwt:

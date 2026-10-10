@@ -12,6 +12,8 @@ import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.ApplicationContext;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -38,15 +40,29 @@ class RabbitContextTest {
                 .containsExactlyInAnyOrder(
                         RabbitNames.REPORTES_MANTENIMIENTO_QUEUE,
                         RabbitNames.NOTIFICACIONES_COMPLETADO_QUEUE,
-                        RabbitNames.MANTENIMIENTO_DLQ);
+                        RabbitNames.MANTENIMIENTO_DLQ,
+                        RabbitNames.CUADRILLA_PODA_QUEUE,
+                        RabbitNames.AUDITORIA_REPORTES_QUEUE);
 
         Queue reportes = context.getBean("reportesMantenimientoQueue", Queue.class);
         assertThat(reportes.isDurable()).isTrue();
         assertThat(reportes.getArguments()).containsEntry("x-dead-letter-exchange", RabbitNames.MANTENIMIENTO_DLX);
 
-        assertThat(context.getBeansOfType(Binding.class)).hasSize(4); // 3 del exchange + 1 del DLX
+        // Los suscriptores Pub/Sub reutilizan el mismo DLX que las colas de mantenimiento.
+        for (String suscriptora : List.of(RabbitNames.CUADRILLA_PODA_QUEUE, RabbitNames.AUDITORIA_REPORTES_QUEUE)) {
+            Queue cola = context.getBeansOfType(Queue.class).values().stream()
+                    .filter(q -> q.getName().equals(suscriptora)).findFirst().orElseThrow();
+            assertThat(cola.isDurable()).isTrue();
+            assertThat(cola.getArguments())
+                    .containsEntry("x-dead-letter-exchange", RabbitNames.MANTENIMIENTO_DLX)
+                    .containsEntry("x-dead-letter-routing-key", RabbitNames.RK_DEAD_LETTER);
+        }
 
-        assertThat(registry.getListenerContainers()).hasSize(2);
+        // 3 de mantenimientos + 1 del DLX + 2 de Pub/Sub (cuadrilla y auditoría).
+        assertThat(context.getBeansOfType(Binding.class)).hasSize(6);
+
+        // 2 de mantenimientos + 2 de Pub/Sub.
+        assertThat(registry.getListenerContainers()).hasSize(4);
         assertThat(registry.getListenerContainers()).noneMatch(c -> c.isRunning());
     }
 }

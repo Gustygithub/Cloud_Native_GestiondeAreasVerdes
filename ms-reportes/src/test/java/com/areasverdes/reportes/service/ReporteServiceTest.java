@@ -5,16 +5,21 @@ import com.areasverdes.reportes.client.AreasClient;
 import com.areasverdes.reportes.dto.ReporteRequest;
 import com.areasverdes.reportes.entity.CategoriaReporte;
 import com.areasverdes.reportes.entity.Ciudadano;
+import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
+import com.areasverdes.reportes.event.ReporteEvent;
 import com.areasverdes.reportes.repository.CiudadanoRepository;
 import com.areasverdes.reportes.repository.ReporteRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,6 +37,8 @@ class ReporteServiceTest {
     private CiudadanoRepository ciudadanoRepository;
     @Mock
     private AreasClient areasClient;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
     private ReporteService reporteService;
@@ -81,5 +88,94 @@ class ReporteServiceTest {
 
         assertThat(reporte.getCiudadano().getId()).isEqualTo(5L);
         verify(ciudadanoRepository, never()).save(any(Ciudadano.class));
+    }
+
+    // ---------------------------------------------------------- Publish/Subscribe
+
+    private ReporteEvent eventoPublicado() {
+        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        assertThat(captor.getValue()).isInstanceOf(ReporteEvent.class);
+        return (ReporteEvent) captor.getValue();
+    }
+
+    private static Reporte reporte(long id, CategoriaReporte categoria, EstadoReporte estado) {
+        Reporte r = new Reporte();
+        r.setId(id);
+        r.setAreaVerdeId(1L);
+        r.setAreaVerdeNombre("Plaza de Armas");
+        r.setCategoria(categoria);
+        r.setEstado(estado);
+        r.setCiudadano(new Ciudadano("Ana", "ana@example.com", null));
+        return r;
+    }
+
+    @Test
+    void crearReportePublicaReporteCreadoConLaCategoriaEnMinuscula() {
+        when(areasClient.obtenerArea(1L)).thenReturn(area);
+        when(ciudadanoRepository.findByEmail("ana@example.com"))
+                .thenReturn(Optional.of(new Ciudadano("Ana", "ana@example.com", null)));
+        when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ReporteRequest request = new ReporteRequest();
+        request.setAreaVerdeId(1L);
+        request.setDescripcion("Rama a punto de caer");
+        request.setCategoria(CategoriaReporte.PODA);
+        reporteService.crearReporte(request, "ana@example.com", "Ana");
+
+        ReporteEvent evento = eventoPublicado();
+        assertThat(evento.routingKey()).isEqualTo("reporte.creado.poda");
+        assertThat(evento.categoria()).isEqualTo("PODA");
+        assertThat(evento.estado()).isEqualTo("PENDIENTE");
+        assertThat(evento.areaVerdeNombre()).isEqualTo("Plaza de Armas");
+        assertThat(evento.ciudadanoEmail()).isEqualTo("ana@example.com");
+        assertThat(evento.ocurridoEn()).isNotNull();
+    }
+
+    @Test
+    void pasarAResueltoPorElEndpointPublicaReporteResuelto() {
+        when(reporteRepository.findById(7L)).thenReturn(Optional.of(reporte(7, CategoriaReporte.BASURA, EstadoReporte.EN_REVISION)));
+        when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.actualizarEstado(7L, EstadoReporte.RESUELTO);
+
+        ReporteEvent evento = eventoPublicado();
+        assertThat(evento.reporteId()).isEqualTo(7L);
+        assertThat(evento.routingKey()).isEqualTo("reporte.resuelto.basura");
+    }
+
+    @Test
+    void cambiosDeEstadoQueNoSonResueltoNoPublican() {
+        when(reporteRepository.findById(7L)).thenReturn(Optional.of(reporte(7, CategoriaReporte.PODA, EstadoReporte.PENDIENTE)));
+        when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.actualizarEstado(7L, EstadoReporte.EN_REVISION);
+
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
+    }
+
+    @Test
+    void elLoteDeMantenimientoPublicaSoloLosQueRecienPasanAResuelto() {
+        Reporte enMantenimiento = reporte(1, CategoriaReporte.PODA, EstadoReporte.EN_MANTENIMIENTO);
+        Reporte yaResuelto = reporte(2, CategoriaReporte.BASURA, EstadoReporte.RESUELTO);
+        when(reporteRepository.findByIdIn(List.of(1L, 2L))).thenReturn(List.of(enMantenimiento, yaResuelto));
+        when(reporteRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.cambiarEstadoLote(List.of(1L, 2L), EstadoReporte.RESUELTO, null);
+
+        // Solo el #1 cambió de estado: el #2 ya estaba resuelto (p. ej. reentrega del mensaje).
+        ReporteEvent evento = eventoPublicado();
+        assertThat(evento.reporteId()).isEqualTo(1L);
+        assertThat(evento.routingKey()).isEqualTo("reporte.resuelto.poda");
+    }
+
+    @Test
+    void elLoteAEnMantenimientoNoPublicaEventosDeReportes() {
+        when(reporteRepository.findByIdIn(List.of(1L))).thenReturn(List.of(reporte(1, CategoriaReporte.PODA, EstadoReporte.PENDIENTE)));
+        when(reporteRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.cambiarEstadoLote(List.of(1L), EstadoReporte.EN_MANTENIMIENTO, 9L);
+
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 }

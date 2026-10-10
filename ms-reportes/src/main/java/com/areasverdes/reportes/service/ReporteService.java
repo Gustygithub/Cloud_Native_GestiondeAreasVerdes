@@ -6,11 +6,14 @@ import com.areasverdes.reportes.dto.ReporteRequest;
 import com.areasverdes.reportes.entity.Ciudadano;
 import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
+import com.areasverdes.reportes.event.ReporteEvent;
 import com.areasverdes.reportes.repository.CiudadanoRepository;
 import com.areasverdes.reportes.repository.ReporteRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -19,13 +22,17 @@ public class ReporteService {
     private final ReporteRepository reporteRepository;
     private final CiudadanoRepository ciudadanoRepository;
     private final AreasClient areasClient;
+    /** Eventos de dominio: ReporteEventRelay los publica en RabbitMQ tras el commit. */
+    private final ApplicationEventPublisher eventPublisher;
 
     public ReporteService(ReporteRepository reporteRepository,
                            CiudadanoRepository ciudadanoRepository,
-                           AreasClient areasClient) {
+                           AreasClient areasClient,
+                           ApplicationEventPublisher eventPublisher) {
         this.reporteRepository = reporteRepository;
         this.ciudadanoRepository = ciudadanoRepository;
         this.areasClient = areasClient;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -44,7 +51,10 @@ public class ReporteService {
         reporte.setCategoria(request.getCategoria());
         reporte.setCreadoPor(email);
 
-        return reporteRepository.save(reporte);
+        Reporte guardado = reporteRepository.save(reporte);
+        // reporte.creado.<categoria>: se publica recién tras el commit (ReporteEventRelay).
+        eventPublisher.publishEvent(ReporteEvent.de(guardado));
+        return guardado;
     }
 
     public List<Reporte> listarTodos() {
@@ -67,8 +77,13 @@ public class ReporteService {
     @Transactional
     public Reporte actualizarEstado(Long id, EstadoReporte nuevoEstado) {
         Reporte reporte = obtenerReporte(id);
+        boolean pasaAResuelto = esTransicionAResuelto(reporte, nuevoEstado);
         reporte.setEstado(nuevoEstado);
-        return reporteRepository.save(reporte);
+        Reporte guardado = reporteRepository.save(reporte);
+        if (pasaAResuelto) {
+            eventPublisher.publishEvent(ReporteEvent.de(guardado));
+        }
+        return guardado;
     }
 
     /**
@@ -83,12 +98,24 @@ public class ReporteService {
     @Transactional
     public List<Reporte> cambiarEstadoLote(List<Long> reporteIds, EstadoReporte nuevoEstado, Long mantenimientoId) {
         List<Reporte> reportes = reporteRepository.findByIdIn(reporteIds);
+        List<Reporte> resueltosAhora = new ArrayList<>();
         for (Reporte reporte : reportes) {
+            if (esTransicionAResuelto(reporte, nuevoEstado)) {
+                resueltosAhora.add(reporte);
+            }
             reporte.setEstado(nuevoEstado);
             if (mantenimientoId != null) {
                 reporte.setMantenimientoId(mantenimientoId);
             }
         }
-        return reporteRepository.saveAll(reportes);
+        List<Reporte> guardados = reporteRepository.saveAll(reportes);
+        // reporte.resuelto.<categoria>: uno por reporte que RECIÉN pasó a RESUELTO. Si el mensaje
+        // de mantenimiento se reentrega (idempotente), los que ya estaban resueltos no se republican.
+        resueltosAhora.forEach(r -> eventPublisher.publishEvent(ReporteEvent.de(r)));
+        return guardados;
+    }
+
+    private static boolean esTransicionAResuelto(Reporte reporte, EstadoReporte nuevoEstado) {
+        return nuevoEstado == EstadoReporte.RESUELTO && reporte.getEstado() != EstadoReporte.RESUELTO;
     }
 }

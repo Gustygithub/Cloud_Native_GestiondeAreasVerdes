@@ -506,7 +506,7 @@ cambiar en caliente sin tocar las colas ni el código. Están en
 | Política | Pattern | `message-ttl` | `max-length` | Por qué |
 |---|---|---|---|---|
 | `retencion-dlq` | `^areas\.mantenimiento\.dlq$` | 604800000 (7 días) | 1000 | Da una semana para revisar y reprocesar; el tope evita que una falla masiva llene el disco |
-| `retencion-trabajo` | `^(reportes\.mantenimiento\|notificaciones\.completado)\.queue$` | 86400000 (24 h) | 10000 | Un evento de más de un día ya no es "en tiempo real": mejor que vaya a la DLQ para revisarlo |
+| `retencion-trabajo` | `^(reportes\.mantenimiento\|notificaciones\.completado\|areas\.reportes\|cuadrilla\.poda\|auditoria\.reportes)\.queue$` | 86400000 (24 h) | 10000 | Un evento de más de un día ya no es "en tiempo real": mejor que vaya a la DLQ para revisarlo. Cubre las 5 colas de trabajo (mantenimientos y suscriptores Pub/Sub) |
 
 - Como las colas de trabajo tienen `x-dead-letter-exchange`, un mensaje que **expira** o se
   descarta por **max-length** no se pierde: llega a la DLQ con `reason` `expired` o `maxlen`.
@@ -518,12 +518,26 @@ cambiar en caliente sin tocar las colas ni el código. Están en
 Ver las políticas: panel → *Admin → Policies*, o
 `docker exec areasverdes-rabbitmq rabbitmqctl list_policies`.
 
+#### Aplicar un cambio de política sin recrear el contenedor
+
+`definitions.json` se importa solo al **arrancar** el broker. Si el contenedor ya estaba
+levantado cuando se agregaron las colas de [Publish/Subscribe](#publishsubscribe) al pattern
+de `retencion-trabajo`, aplicalo en caliente (mismo nombre de política = se reemplaza):
+
+```bash
+docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+```
+
+Verificalo con `rabbitmqctl list_queues name policy`: las 5 colas de trabajo deben mostrar
+`retencion-trabajo` y la DLQ `retencion-dlq`. Las colas no se tocan: la política se aplica
+sobre las existentes sin `PRECONDITION_FAILED`.
+
 #### Demostrar la expiración en vivo (sin reiniciar)
 
 1. Bajá el TTL de `retencion-trabajo` a 30 s (desde el panel, *Admin → Policies →
    retencion-trabajo*, cambiando `message-ttl` a `30000`, o por consola):
    ```bash
-   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
+   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
    ```
 2. **Detené ms-reportes** (Ctrl+C) para que nadie consuma la cola.
 3. Programá un mantenimiento desde el Panel Admin (ms-areas publica igual: no depende de ms-reportes).
@@ -533,7 +547,7 @@ Ver las políticas: panel → *Admin → Policies*, o
    motivo **Expirado (TTL)**. Con *Reprocesar todos* se aplica normalmente.
 6. **Restaurá la política** (24 h):
    ```bash
-   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
    ```
    También se restaura sola con `docker compose restart rabbitmq` (vuelve a importar
    `definitions.json`).
@@ -623,6 +637,167 @@ ms-reportes **detenido** (si no, competirían por los mensajes):
 cd ms-reportes && mvn test -Dtest=MensajeriaBrokerIT -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
+## Publish/Subscribe
+
+Además del flujo de mantenimientos (DirectExchange, un consumidor por cola según routing key
+exacta), los **eventos de reportes** se difunden con un **TOPIC exchange**: ms-reportes publica
+una sola vez y cada suscriptor recibe una copia en **su propia cola**, según el patrón de su
+binding. El productor no conoce a los suscriptores: agregar uno nuevo es declarar una cola y un
+binding, sin tocar ms-reportes.
+
+### Topología
+
+```
+   ms-reportes (productor)
+     ReporteService ──publishEvent──▶ ReporteEventRelay (@TransactionalEventListener AFTER_COMMIT)
+                                              │ ReporteEventPublisher
+                                              ▼
+                        ┌──────────────────────────────────────┐
+                        │      reportes.events  (topic)         │
+                        └──────────────────────────────────────┘
+     binding: reporte.creado.*        binding: reporte.creado.poda   binding: reporte.#
+     binding: reporte.resuelto.*               │                           │
+                   │                            │                           │
+                   ▼                            ▼                           ▼
+       ┌───────────────────────┐   ┌───────────────────────┐   ┌──────────────────────────┐
+       │ areas.reportes.queue  │   │ cuadrilla.poda.queue  │   │ auditoria.reportes.queue │
+       │ (declara ms-areas)    │   │ (declara ms-reportes) │   │ (declara ms-reportes)    │
+       └───────────────────────┘   └───────────────────────┘   └──────────────────────────┘
+                   │                            │                           │
+                   ▼                            ▼                           ▼
+       ms-areas: creado → agrega       "[CUADRILLA PODA] Nuevo       "[AUDITORÍA] <routing key>
+       el pendiente; resuelto →        reporte #id en <área>"         reporte #id"
+       lo quita (idempotente)
+
+   Las 3 colas: durables, x-dead-letter-exchange = areas.mantenimiento.dlx,
+   x-dead-letter-routing-key = mantenimiento.dead → misma DLQ y mismo panel de Mensajería.
+```
+
+### Tabla de bindings
+
+| Cola | Binding(s) | Declara | Recibe | Qué hace |
+|---|---|---|---|---|
+| `areas.reportes.queue` | `reporte.creado.*` y `reporte.resuelto.*` | ms-areas | Reportes nuevos **y** resueltos, cualquier categoría | Agrega / quita el reporte de los pendientes del área |
+| `cuadrilla.poda.queue` | `reporte.creado.poda` | ms-reportes | Solo reportes nuevos de **poda** | Log `[CUADRILLA PODA]` |
+| `auditoria.reportes.queue` | `reporte.#` | ms-reportes | **Todo** evento de reportes | Log `[AUDITORÍA]` con la routing key |
+
+Una cola puede tener varios bindings: si un mensaje coincide con más de uno, la cola recibe
+**una sola** copia. Agregar un binding a una cola existente no cambia sus argumentos (no hay
+`PRECONDITION_FAILED`).
+
+| Routing key publicada | areas | cuadrilla poda | auditoría |
+|---|:---:|:---:|:---:|
+| `reporte.creado.poda` | ✅ | ✅ | ✅ |
+| `reporte.creado.basura` | ✅ | — | ✅ |
+| `reporte.resuelto.poda` | ✅ | — | ✅ |
+
+**Evento** (`ReporteEvent`, un record propio en `event/` de cada servicio): `reporteId`,
+`areaVerdeId`, `areaVerdeNombre`, `categoria`, `estado`, `ciudadanoEmail`, `ocurridoEn`.
+
+| Cuándo | Routing key | Ejemplo |
+|---|---|---|
+| Se crea un reporte | `reporte.creado.<categoría en minúscula>` | `reporte.creado.poda` |
+| Un reporte **pasa** a `RESUELTO` (listener de mantenimientos o `PATCH /api/reportes/{id}/estado`) | `reporte.resuelto.<categoría>` | `reporte.resuelto.basura` |
+
+- Se publica **solo después del commit**: si la transacción hace rollback, no sale nada.
+- "Resuelto" se publica en la **transición**: si el mensaje de mantenimiento completado se
+  reentrega (el lote es idempotente), los reportes que ya estaban resueltos no se republican.
+- Log del productor: `[PUB/SUB] Publicado reporte.creado.poda (reporte #12)`.
+- Cada servicio declara **sus** colas y bindings; ms-areas también declara (de forma idempotente)
+  el exchange y el DLX, para que su cola funcione aunque arranque antes que ms-reportes.
+- Los consumidores usan el converter JSON con `TypePrecedence.INFERRED`: ignoran el
+  `__TypeId__` del productor y deserializan a su propio `ReporteEvent`. ms-areas usa la misma
+  política de consumo que ms-reportes (3 intentos y luego DLQ, `prefetch: 10`).
+
+### `*` frente a `#`
+
+Una routing key de topic son **palabras separadas por puntos**. En el binding:
+
+| Comodín | Significa | Ejemplo | Coincide | No coincide |
+|---|---|---|---|---|
+| `*` | **exactamente una** palabra | `reporte.creado.*` | `reporte.creado.poda`, `reporte.creado.basura` | `reporte.creado`, `reporte.resuelto.poda` |
+| `#` | **cero o más** palabras | `reporte.#` | `reporte.creado.poda`, `reporte.resuelto.basura`, `reporte` | `reportes.creado.poda` |
+| (ninguno) | coincidencia exacta | `reporte.creado.poda` | solo `reporte.creado.poda` | `reporte.creado.basura` |
+
+Por eso ms-areas, con sus dos bindings de `*`, recibe los reportes nuevos y los resueltos de
+cualquier categoría (pero no, por ejemplo, un hipotético `reporte.archivado.poda`), la cuadrilla
+recibe solo los nuevos de **poda**, y la auditoría (`#`) recibe **todo**.
+
+### `reportesPendientes` por área
+
+ms-areas no guarda un número que se incrementa: guarda **qué** reportes están pendientes, en la
+tabla `reporte_pendiente` (`reporteId` **único** + `areaVerdeId`, entidad `ReportePendiente`).
+
+| Evento | Acción | Si ya estaba aplicado |
+|---|---|---|
+| `reporte.creado.*` | Inserta el registro | Lo ignora: `[PUB/SUB] Evento duplicado ignorado (reporte #id)` |
+| `reporte.resuelto.*` | Elimina el registro | Lo ignora: `[PUB/SUB] Resolución ignorada: el reporte #id no estaba pendiente` |
+
+- `AreaVerde.reportesPendientes` es un `@Formula`: el **conteo** de registros de esa área,
+  calculado al leer. Se expone en `GET /api/areas-verdes` (solo lectura) y el Panel Admin lo muestra
+  en la columna **Pendientes**. Como no es una columna, ningún `save()` del área puede pisarlo.
+- Log cuando cambia: `[PUB/SUB] areas.reportes.queue: área #1 ahora tiene 3 reportes pendientes`.
+- Si el área no existe, el evento se rechaza sin reencolar y termina en la DLQ del panel.
+- El conteo arranca vacío: los reportes de `data.sql` de ms-reportes no generaron eventos, así que
+  solo cuentan los creados mientras ms-areas está suscripto.
+
+### Entrega at-least-once y consumidores idempotentes
+
+RabbitMQ garantiza entrega **al menos una vez**, no exactamente una vez. Un mismo mensaje puede
+llegar dos veces, por ejemplo si el consumidor procesa el evento pero se cae antes de confirmarlo
+(ack): el broker lo reentrega. También lo reentregan los reintentos del listener, y un reproceso
+desde la DLQ.
+
+Por eso los consumidores tienen que ser **idempotentes**: aplicar el mismo evento dos veces deja el
+mismo resultado que aplicarlo una. Un contador `+1` no lo es (contaría doble). Un registro con
+clave única sí: insertar un reporte que ya está, o borrar uno que no está, no cambia nada. La
+restricción `UNIQUE` sobre `reporte_id` es la red de seguridad si dos entregas se cruzaran: la
+segunda falla al confirmar, se reintenta, y en el reintento el registro ya existe → se ignora.
+(Los otros consumidores también lo son: `cambiarEstadoLote` aplica un estado fijo, y la auditoría
+y la cuadrilla solo registran.)
+
+### Monitoreo y retención
+
+- Las 3 colas nuevas están en `mensajeria.monitor.colas-trabajo` (`ms-reportes/.../application.yml`):
+  aparecen en **Mensajería → Estado de colas** y generan alertas de acumulación o falta de
+  consumidores. `areas.reportes.queue` muestra 0 consumidores si ms-areas está apagado.
+- Están incluidas en el pattern de la política `retencion-trabajo` (24 h / 10000 mensajes). Si el
+  broker ya estaba levantado, ver [Aplicar un cambio de política sin recrear el contenedor](#aplicar-un-cambio-de-política-sin-recrear-el-contenedor).
+- Lo que falla en un suscriptor termina en `areas.mantenimiento.dlq` y se reprocesa desde el
+  panel: el reproceso vuelve a la cola de `x-death`, así que **solo** reintenta el suscriptor
+  que falló (los demás no reciben el evento dos veces).
+
+### Guion de demo
+
+Requisitos: `docker compose up -d`, ms-reportes, ms-areas y el frontend levantados **con este
+código** (si ya estaban corriendo, reinicialos: el exchange y las colas nuevas se declaran al
+conectarse). Tené a mano los logs de ambos servicios.
+
+1. **Reporte de Poda → reaccionan los 3 suscriptores.** Como Ciudadano, creá un reporte de
+   categoría **Poda** en un área.
+   - ms-reportes: `[PUB/SUB] Publicado reporte.creado.poda (reporte #N)`,
+     `[CUADRILLA PODA] Nuevo reporte #N en <área>` y `[AUDITORÍA] reporte.creado.poda reporte #N`.
+   - ms-areas: `[PUB/SUB] areas.reportes.queue: área #X ahora tiene 1 reportes pendientes`.
+   - Panel Admin → tabla de áreas: la columna **Pendientes** de esa área sube.
+2. **Reporte de Basura → solo áreas y auditoría.** Creá otro reporte, categoría **Basura**.
+   - Aparecen `[AUDITORÍA] reporte.creado.basura ...` y el log de ms-areas.
+   - **No** aparece `[CUADRILLA PODA]` (su binding es exacto: `reporte.creado.poda`).
+3. **Resolver un reporte → auditoría y áreas.** Como Admin, programá un mantenimiento con el
+   reporte de Poda y marcalo **completado** (o cambiá su estado a `RESUELTO`).
+   - ms-reportes: `[PUB/SUB] Publicado reporte.resuelto.poda (reporte #N)` y
+     `[AUDITORÍA] reporte.resuelto.poda reporte #N`.
+   - ms-areas (binding `reporte.resuelto.*`): `[PUB/SUB] areas.reportes.queue: área #X ahora tiene 1
+     reportes pendientes` y la columna **Pendientes** baja.
+   - La cuadrilla **no** reacciona (`reporte.creado.poda` no coincide con `resuelto`).
+4. **Evento duplicado (idempotencia).** En el panel de RabbitMQ → *Exchanges → reportes.events →
+   Publish message*: routing key `reporte.creado.basura`, propiedad `content_type` =
+   `application/json` y como payload el evento del reporte de Basura del paso 2 (mismos
+   `reporteId` y `areaVerdeId`), p. ej.
+   `{"reporteId":N,"areaVerdeId":X,"areaVerdeNombre":"...","categoria":"BASURA","estado":"PENDIENTE"}`.
+   - ms-areas: `[PUB/SUB] Evento duplicado ignorado (reporte #N)`; el conteo no cambia.
+5. Panel de RabbitMQ → *Exchanges → reportes.events → Bindings*: los 4 bindings (dos de ellos a
+   `areas.reportes.queue`).
+
 ## Despliegue en la nube
 
 Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
@@ -655,7 +830,7 @@ Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
 ## Tests
 
 ```bash
-cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor
-cd ms-areas    && mvn test   # JUnit: reglas de mantenimiento + publicación de eventos tras el commit
+cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor + Pub/Sub
+cd ms-areas    && mvn test   # JUnit: mantenimientos + publicación tras el commit + suscriptor Pub/Sub
 cd frontend    && npm test   # Karma/Jasmine
 ```
