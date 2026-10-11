@@ -2,6 +2,7 @@ package com.areasverdes.reportes.mensajeria;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.areasverdes.reportes.outbox.OutboxService;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.QueueInformation;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -28,20 +29,25 @@ public class MensajeriaMonitor {
     private static final Logger log = LoggerFactory.getLogger(MensajeriaMonitor.class);
 
     private static final String CLAVE_BROKER = "broker";
+    private static final String CLAVE_OUTBOX = "outbox";
 
     private final AmqpAdmin amqpAdmin;
     private final MensajeriaMonitorProperties props;
     /** Compartido con DlqAdminService: la DLQ no se cuenta mientras una inspección/reproceso la tiene tomada. */
     private final DlqLock dlqLock;
+    /** Outbox de ms-reportes (el de ms-areas lo vigila su propio OutboxMonitor). */
+    private final OutboxService outboxService;
 
     /** Alertas activas: clave estable (p. ej. "dlq", "acumulacion:<cola>") → alerta. */
     private final Map<String, Alerta> activas = new LinkedHashMap<>();
     private EstadoMensajeria ultimoEstado = new EstadoMensajeria(null, false, List.of(), List.of());
 
-    public MensajeriaMonitor(AmqpAdmin amqpAdmin, MensajeriaMonitorProperties props, DlqLock dlqLock) {
+    public MensajeriaMonitor(AmqpAdmin amqpAdmin, MensajeriaMonitorProperties props, DlqLock dlqLock,
+                             OutboxService outboxService) {
         this.amqpAdmin = amqpAdmin;
         this.props = props;
         this.dlqLock = dlqLock;
+        this.outboxService = outboxService;
     }
 
     /** Solo corre si la programación está habilitada (ver SchedulingConfig). */
@@ -88,6 +94,19 @@ public class MensajeriaMonitor {
             detectadas.put(CLAVE_BROKER, new Alerta(
                     "[ALERTA] No se puede conectar con RabbitMQ: " + e.getMessage(),
                     "[RECUPERADO] Conexión con RabbitMQ restablecida"));
+        }
+
+        // El outbox es una tabla local: se revisa aunque el broker esté caído (justo ahí se acumula).
+        detectadas.remove(CLAVE_OUTBOX);
+        try {
+            long antiguos = outboxService.pendientesAntiguos();
+            if (antiguos > 0) {
+                detectadas.put(CLAVE_OUTBOX, new Alerta(
+                        "[ALERTA] Outbox con " + antiguos + " eventos pendientes hace más de 1 minuto",
+                        "[RECUPERADO] Outbox sin eventos pendientes antiguos"));
+            }
+        } catch (RuntimeException e) {
+            log.warn("[OUTBOX] No se pudo revisar el outbox: {}", e.getMessage());
         }
 
         registrarCambios(detectadas);

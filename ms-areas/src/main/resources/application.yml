@@ -7,6 +7,12 @@ spring:
   # eventos de reportes (suscriptor Pub/Sub). Misma política de consumo que ms-reportes.
   rabbitmq:
     addresses: ${RABBITMQ_URL:amqp://guest:guest@localhost:5672/}
+    # Ack del productor: el broker confirma cada publicación (correlated) y devuelve las que no
+    # llegan a ninguna cola (returns + mandatory). Lo usa el OutboxRelay para marcar ENVIADO.
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
     listener:
       simple:
         acknowledge-mode: auto
@@ -18,6 +24,19 @@ spring:
           max-attempts: 3
           initial-interval: 1000ms
           multiplier: 2
+
+# Transactional Outbox: los eventos se guardan con el cambio de datos y OutboxRelay los publica,
+# marcándolos ENVIADO solo con el confirm del broker (ver README "Ack del productor y Transactional Outbox").
+outbox:
+  programado-habilitado: ${OUTBOX_RELAY_HABILITADO:true}
+  envio-inmediato: true          # publicar apenas confirma la transacción
+  intervalo-ms: 2000             # ciclo del relay (red de seguridad)
+  timeout-confirm-ms: 5000       # espera máxima del confirm por evento
+  max-intentos: 10               # nack/return/timeout antes de pasar a FALLIDO
+  backoff-maximo-ms: 60000       # reintentos a 2 s, 4 s, 8 s… hasta 60 s
+  retencion-enviados-dias: 7     # limpieza de ENVIADO
+  limpieza-intervalo-ms: 3600000
+  alerta-pendientes-ms: 60000    # PENDIENTE más viejo que esto → alerta
 
 server:
   port: ${SERVER_PORT:8082}

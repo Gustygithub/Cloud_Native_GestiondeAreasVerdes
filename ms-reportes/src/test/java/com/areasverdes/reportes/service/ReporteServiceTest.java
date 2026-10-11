@@ -8,6 +8,7 @@ import com.areasverdes.reportes.entity.Ciudadano;
 import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
 import com.areasverdes.reportes.event.ReporteEvent;
+import com.areasverdes.reportes.event.ReporteEventPublisher;
 import com.areasverdes.reportes.repository.CiudadanoRepository;
 import com.areasverdes.reportes.repository.ReporteRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,7 +18,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.List;
 import java.util.Optional;
@@ -38,7 +38,7 @@ class ReporteServiceTest {
     @Mock
     private ValidadorArea validadorArea;
     @Mock
-    private ApplicationEventPublisher eventPublisher;
+    private ReporteEventPublisher eventPublisher;
 
     @InjectMocks
     private ReporteService reporteService;
@@ -93,10 +93,9 @@ class ReporteServiceTest {
     // ---------------------------------------------------------- Publish/Subscribe
 
     private ReporteEvent eventoPublicado() {
-        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
-        verify(eventPublisher).publishEvent(captor.capture());
-        assertThat(captor.getValue()).isInstanceOf(ReporteEvent.class);
-        return (ReporteEvent) captor.getValue();
+        ArgumentCaptor<ReporteEvent> captor = ArgumentCaptor.forClass(ReporteEvent.class);
+        verify(eventPublisher).publicar(captor.capture());
+        return captor.getValue();
     }
 
     private static Reporte reporte(long id, CategoriaReporte categoria, EstadoReporte estado) {
@@ -151,7 +150,7 @@ class ReporteServiceTest {
 
         reporteService.actualizarEstado(7L, EstadoReporte.EN_REVISION);
 
-        verify(eventPublisher, never()).publishEvent(any(Object.class));
+        verify(eventPublisher, never()).publicar(any());
     }
 
     @Test
@@ -176,6 +175,6 @@ class ReporteServiceTest {
 
         reporteService.cambiarEstadoLote(List.of(1L), EstadoReporte.EN_MANTENIMIENTO, 9L);
 
-        verify(eventPublisher, never()).publishEvent(any(Object.class));
+        verify(eventPublisher, never()).publicar(any());
     }
 }

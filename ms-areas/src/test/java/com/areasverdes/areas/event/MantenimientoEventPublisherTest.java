@@ -1,57 +1,42 @@
 package com.areasverdes.areas.event;
 
 import com.areasverdes.areas.entity.EstadoMantenimiento;
+import com.areasverdes.areas.outbox.OutboxService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.amqp.AmqpConnectException;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
-import java.net.ConnectException;
 import java.util.List;
 
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
+/** Los eventos de mantenimiento se escriben en el outbox con su routing key y su agregado. */
 @ExtendWith(MockitoExtension.class)
 class MantenimientoEventPublisherTest {
 
     @Mock
-    private RabbitTemplate rabbitTemplate;
+    private OutboxService outboxService;
 
     @InjectMocks
     private MantenimientoEventPublisher publisher;
 
     @Test
-    void publicaProgramadoEnElExchangeConSuRoutingKey() {
+    void programadoVaAlOutboxConSuRoutingKeyYAgregado() {
         MantenimientoEvent evento = MantenimientoEvent.de(1L, 2L, List.of(10L), EstadoMantenimiento.PROGRAMADO);
 
         publisher.publicar(evento);
 
-        verify(rabbitTemplate).convertAndSend("areas.mantenimiento.exchange", "mantenimiento.programado", evento);
+        verify(outboxService).registrar("areas.mantenimiento.exchange", "mantenimiento.programado", evento, "mantenimiento:1");
     }
 
     @Test
-    void publicaCompletadoEnElExchangeConSuRoutingKey() {
+    void completadoVaAlOutboxConSuRoutingKeyYAgregado() {
         MantenimientoEvent evento = MantenimientoEvent.de(1L, 2L, List.of(10L), EstadoMantenimiento.COMPLETADO);
 
         publisher.publicar(evento);
 
-        verify(rabbitTemplate).convertAndSend("areas.mantenimiento.exchange", "mantenimiento.completado", evento);
-    }
-
-    @Test
-    void elRelayNoPropagaErroresDelBrokerTrasElCommit() {
-        doThrow(new AmqpConnectException(new ConnectException("broker caído")))
-                .when(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
-        MantenimientoEventRelay relay = new MantenimientoEventRelay(publisher);
-        MantenimientoEvent evento = MantenimientoEvent.de(1L, 2L, List.of(10L), EstadoMantenimiento.COMPLETADO);
-
-        assertThatCode(() -> relay.alConfirmarTransaccion(evento)).doesNotThrowAnyException();
+        verify(outboxService).registrar("areas.mantenimiento.exchange", "mantenimiento.completado", evento, "mantenimiento:1");
     }
 }

@@ -6,10 +6,12 @@ import com.areasverdes.reportes.dto.ReporteRequest;
 import com.areasverdes.reportes.entity.CategoriaReporte;
 import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
+import com.areasverdes.reportes.outbox.EstadoOutbox;
+import com.areasverdes.reportes.outbox.OutboxEvento;
+import com.areasverdes.reportes.outbox.OutboxEventoRepository;
 import com.areasverdes.reportes.service.ReporteService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,17 +20,11 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Contexto completo (H2 + transacciones reales) SIN broker: el evento de reporte sale hacia
- * RabbitMQ solo DESPUÉS del commit, y nunca si la transacción hace rollback.
+ * Contexto completo (H2 + transacciones reales) SIN broker: el evento de reporte se guarda en el
+ * outbox DENTRO de la transacción del reporte; con rollback no queda ninguno.
  */
 // Base H2 propia: la de main (jdbc:h2:mem:reportes, DB_CLOSE_DELAY=-1) vive mientras dure la JVM y
 // la comparten los otros contextos de test; data.sql fallaría al reinsertar los ciudadanos.
@@ -42,9 +38,11 @@ class ReporteEventAfterCommitTest {
 
     @Autowired private ReporteService reporteService;
     @Autowired private TransactionTemplate transactionTemplate;
+    @Autowired private OutboxEventoRepository outboxRepository;
 
     @BeforeEach
     void setUp() {
+        outboxRepository.deleteAll();
         when(areasRpcClient.obtenerArea(1L)).thenReturn(new AreaVerdeDto(1L, "Plaza de Armas", "Centro", "PLAZA", "ACTIVA"));
     }
 
@@ -57,35 +55,37 @@ class ReporteEventAfterCommitTest {
     }
 
     @Test
-    void crearReportePublicaRecienAlConfirmarLaTransaccion() {
-        transactionTemplate.executeWithoutResult(status -> {
-            reporteService.crearReporte(request(CategoriaReporte.PODA), "ana@example.com", "Ana");
-            // Dentro de la transacción todavía no salió nada hacia RabbitMQ.
-            verify(rabbitTemplate, never()).convertAndSend(anyString(), anyString(), any(Object.class));
-        });
+    void crearReporteGuardaElEventoEnElOutboxEnLaMismaTransaccion() {
+        Reporte creado = transactionTemplate.execute(status ->
+                reporteService.crearReporte(request(CategoriaReporte.PODA), "ana@example.com", "Ana"));
 
-        ArgumentCaptor<Object> evento = ArgumentCaptor.forClass(Object.class);
-        verify(rabbitTemplate).convertAndSend(eq("reportes.events"), eq("reporte.creado.poda"), evento.capture());
-        assertThat(((ReporteEvent) evento.getValue()).areaVerdeNombre()).isEqualTo("Plaza de Armas");
+        assertThat(outboxRepository.findAll()).singleElement().satisfies(e -> {
+            assertThat(e.getEstado()).isEqualTo(EstadoOutbox.PENDIENTE);
+            assertThat(e.getExchange()).isEqualTo("reportes.events");
+            assertThat(e.getRoutingKey()).isEqualTo("reporte.creado.poda");
+            assertThat(e.getAgregado()).isEqualTo("reporte:" + creado.getId());
+            assertThat(e.getPayload()).contains("\"areaVerdeNombre\":\"Plaza de Armas\"");
+        });
     }
 
     @Test
-    void siLaTransaccionHaceRollbackNoSePublicaNada() {
+    void siLaTransaccionHaceRollbackNoQuedaEventoEnElOutbox() {
         transactionTemplate.executeWithoutResult(status -> {
             reporteService.crearReporte(request(CategoriaReporte.BASURA), "ana@example.com", "Ana");
+            assertThat(outboxRepository.count()).isEqualTo(1); // dentro de la transacción sí está
             status.setRollbackOnly();
         });
 
-        verify(rabbitTemplate, never()).convertAndSend(anyString(), anyString(), any(Object.class));
+        assertThat(outboxRepository.count()).isZero();
     }
 
     @Test
-    void resolverPorElEndpointDeEstadoPublicaReporteResueltoTrasElCommit() {
+    void resolverPorElEndpointDeEstadoGuardaReporteResuelto() {
         Reporte creado = reporteService.crearReporte(request(CategoriaReporte.ILUMINACION), "ana@example.com", "Ana");
-        clearInvocations(rabbitTemplate);
 
         reporteService.actualizarEstado(creado.getId(), EstadoReporte.RESUELTO);
 
-        verify(rabbitTemplate).convertAndSend(eq("reportes.events"), eq("reporte.resuelto.iluminacion"), any(ReporteEvent.class));
+        assertThat(outboxRepository.findAll()).extracting(OutboxEvento::getRoutingKey)
+                .containsExactly("reporte.creado.iluminacion", "reporte.resuelto.iluminacion");
     }
 }

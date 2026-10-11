@@ -43,3 +43,29 @@ export interface ResultadoReproceso {
 export interface EstadoSimulacion {
   activo: boolean;
 }
+
+/* ---- Transactional Outbox (GET /api/admin/outbox en cada microservicio) ---- */
+
+export type ServicioOutbox = 'ms-areas' | 'ms-reportes';
+export type EstadoOutbox = 'PENDIENTE' | 'ENVIADO' | 'FALLIDO';
+
+export interface OutboxEvento {
+  id: number;
+  exchange: string;
+  routingKey: string;
+  agregado: string;
+  estado: EstadoOutbox;
+  intentos: number;
+  ultimoError: string | null;
+  creadoEn: string;
+  enviadoEn: string | null;
+  proximoIntentoEn: string | null;
+}
+
+export interface OutboxResumen {
+  servicio: ServicioOutbox;
+  conteo: Record<EstadoOutbox, number>;
+  pendientesAntiguos: number;
+  pendientesYFallidos: OutboxEvento[];
+  ultimos: OutboxEvento[];
+}

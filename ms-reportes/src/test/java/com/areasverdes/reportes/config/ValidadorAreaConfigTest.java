@@ -7,6 +7,7 @@ import com.areasverdes.reportes.dto.ReporteRequest;
 import com.areasverdes.reportes.entity.CategoriaReporte;
 import com.areasverdes.reportes.entity.Ciudadano;
 import com.areasverdes.reportes.entity.Reporte;
+import com.areasverdes.reportes.event.ReporteEventPublisher;
 import com.areasverdes.reportes.repository.CiudadanoRepository;
 import com.areasverdes.reportes.repository.ReporteRepository;
 import com.areasverdes.reportes.service.ReporteService;
@@ -44,6 +45,7 @@ class ValidadorAreaConfigTest {
                 .withBean(AreasClient.class, () -> http)
                 .withBean(ReporteRepository.class, () -> reporteRepository)
                 .withBean(CiudadanoRepository.class, () -> ciudadanoRepository)
+                .withBean(ReporteEventPublisher.class, () -> mock(ReporteEventPublisher.class))
                 .withBean(ReporteService.class);
     }
 

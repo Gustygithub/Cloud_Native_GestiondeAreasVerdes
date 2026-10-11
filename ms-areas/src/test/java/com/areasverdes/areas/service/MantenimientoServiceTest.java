@@ -3,6 +3,7 @@ package com.areasverdes.areas.service;
 import com.areasverdes.areas.dto.MantenimientoRequest;
 import com.areasverdes.areas.entity.*;
 import com.areasverdes.areas.event.MantenimientoEvent;
+import com.areasverdes.areas.event.MantenimientoEventPublisher;
 import com.areasverdes.areas.repository.AreaVerdeRepository;
 import com.areasverdes.areas.repository.MantenimientoRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -12,7 +13,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -33,7 +33,7 @@ class MantenimientoServiceTest {
     @Mock
     private AreaVerdeRepository areaVerdeRepository;
     @Mock
-    private ApplicationEventPublisher eventPublisher;
+    private MantenimientoEventPublisher eventPublisher;
 
     @InjectMocks
     private MantenimientoService mantenimientoService;
@@ -102,7 +102,7 @@ class MantenimientoServiceTest {
 
         mantenimientoService.actualizarEstado(5L, EstadoMantenimiento.EN_CURSO);
 
-        verify(eventPublisher, never()).publishEvent(any(Object.class));
+        verify(eventPublisher, never()).publicar(any());
     }
 
     @Test
@@ -117,13 +117,12 @@ class MantenimientoServiceTest {
 
         assertThatThrownBy(() -> mantenimientoService.programarMantenimiento(request))
                 .isInstanceOf(AreaEnMantenimientoException.class);
-        verify(eventPublisher, never()).publishEvent(any(Object.class));
+        verify(eventPublisher, never()).publicar(any());
     }
 
     private MantenimientoEvent capturarEvento() {
-        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
-        verify(eventPublisher).publishEvent(captor.capture());
-        assertThat(captor.getValue()).isInstanceOf(MantenimientoEvent.class);
-        return (MantenimientoEvent) captor.getValue();
+        ArgumentCaptor<MantenimientoEvent> captor = ArgumentCaptor.forClass(MantenimientoEvent.class);
+        verify(eventPublisher).publicar(captor.capture());
+        return captor.getValue();
     }
 }

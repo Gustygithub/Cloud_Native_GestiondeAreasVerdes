@@ -1,8 +1,8 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit } from '@angular/core';
-import { forkJoin } from 'rxjs';
-import { switchMap, tap } from 'rxjs/operators';
-import { EstadoCola, EstadoMensajeria, MensajeDlq } from '../../../core/models/mensajeria.model';
+import { forkJoin, of } from 'rxjs';
+import { catchError, map, switchMap, tap } from 'rxjs/operators';
+import { EstadoCola, EstadoMensajeria, MensajeDlq, OutboxEvento, OutboxResumen, ServicioOutbox } from '../../../core/models/mensajeria.model';
 import { MensajeriaService } from '../../../core/services/mensajeria.service';
 
 /** Sección "Mensajería" del Panel Admin: estado de colas, DLQ y simulación de fallas. */
@@ -18,6 +18,10 @@ export class MensajeriaPanelComponent implements OnInit {
   /** Conteo de GET /dlq/count (null hasta la primera carga). */
   conteoDlq: number | null = null;
   mensajesDlq: MensajeDlq[] = [];
+
+  /** Outbox de cada microservicio; resumen null = ese servicio no respondió. */
+  outboxes: { servicio: ServicioOutbox; resumen: OutboxResumen | null }[] = [];
+  readonly serviciosOutbox: ServicioOutbox[] = ['ms-areas', 'ms-reportes'];
 
   /** El toggle solo se muestra si el endpoint existe (perfil "local" del backend). */
   simulacionDisponible = false;
@@ -43,6 +47,7 @@ export class MensajeriaPanelComponent implements OnInit {
   }
 
   actualizar(): void {
+    this.cargarOutbox();
     this.cargando = true;
     this.error = '';
     // Primero estado y conteo; recién después la lista. La inspección de la DLQ saca los mensajes
@@ -91,6 +96,40 @@ export class MensajeriaPanelComponent implements OnInit {
       },
       error: (err) => { this.error = this.mensajeError(err); this.ocupado = false; }
     });
+  }
+
+  cargarOutbox(): void {
+    forkJoin(this.serviciosOutbox.map(servicio =>
+      this.mensajeriaService.outbox(servicio).pipe(
+        map(resumen => ({ servicio, resumen })),
+        catchError(() => of({ servicio, resumen: null as OutboxResumen | null }))
+      )
+    )).subscribe(outboxes => (this.outboxes = outboxes));
+  }
+
+  reintentarFallidosOutbox(): void {
+    const conFallidos = this.outboxes.filter(o => (o.resumen?.conteo.FALLIDO ?? 0) > 0);
+    if (conFallidos.length === 0) return;
+    this.ocupado = true;
+    forkJoin(conFallidos.map(o => this.mensajeriaService.reintentarFallidosOutbox(o.servicio).pipe(
+      catchError(() => of({ reintentados: 0 }))
+    ))).subscribe(resultados => {
+      const total = resultados.reduce((suma, r) => suma + r.reintentados, 0);
+      this.info = `${total} evento(s) FALLIDO del outbox volvieron a PENDIENTE.`;
+      this.ocupado = false;
+      this.cargarOutbox();
+    });
+  }
+
+  get totalFallidosOutbox(): number {
+    return this.outboxes.reduce((suma, o) => suma + (o.resumen?.conteo.FALLIDO ?? 0), 0);
+  }
+
+  /** Pendientes y fallidos de ambos servicios, del más viejo al más nuevo. */
+  get eventosOutbox(): (OutboxEvento & { servicio: ServicioOutbox })[] {
+    return this.outboxes
+      .flatMap(o => (o.resumen?.pendientesYFallidos ?? []).map(e => ({ ...e, servicio: o.servicio })))
+      .sort((a, b) => a.creadoEn.localeCompare(b.creadoEn));
   }
 
   toggleSimulacion(): void {

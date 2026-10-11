@@ -1,5 +1,6 @@
 package com.areasverdes.reportes.mensajeria;
 
+import com.areasverdes.reportes.outbox.OutboxService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -17,6 +18,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
@@ -29,13 +31,15 @@ class MensajeriaMonitorTest {
 
     @Mock
     private AmqpAdmin amqpAdmin;
+    @Mock
+    private OutboxService outboxService;
 
     private MensajeriaMonitor monitor;
 
     @BeforeEach
     void setUp() {
         monitor = new MensajeriaMonitor(amqpAdmin, new MensajeriaMonitorProperties(true, 30000, 0, 100, 1,
-                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), new DlqLock());
+                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), new DlqLock(), outboxService);
     }
 
     private void colas(int reportes, int consReportes, int notif, int consNotif, int dlq) {
@@ -124,5 +128,19 @@ class MensajeriaMonitorTest {
 
         assertThat(estado.colas().get(0).existe()).isFalse();
         assertThat(estado.alertas()).containsExactly("[ALERTA] " + REPORTES + " sin consumidores");
+    }
+
+    @Test
+    void outboxConPendientesAntiguosGeneraAlertaAunqueElBrokerEsteCaido(CapturedOutput salida) {
+        when(amqpAdmin.getQueueInfo(anyString())).thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
+        when(outboxService.pendientesAntiguos()).thenReturn(3L, 0L);
+
+        EstadoMensajeria conPendientes = monitor.revisar();
+
+        assertThat(conPendientes.alertas()).contains("[ALERTA] Outbox con 3 eventos pendientes hace más de 1 minuto");
+        assertThat(salida.getOut()).contains("[ALERTA] Outbox con 3 eventos pendientes hace más de 1 minuto");
+
+        monitor.revisar();
+        assertThat(salida.getOut()).contains("[RECUPERADO] Outbox sin eventos pendientes antiguos");
     }
 }

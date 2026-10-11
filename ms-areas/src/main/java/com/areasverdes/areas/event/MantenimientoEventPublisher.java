@@ -1,28 +1,26 @@
 package com.areasverdes.areas.event;
 
 import com.areasverdes.areas.config.RabbitNames;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import com.areasverdes.areas.outbox.OutboxService;
 import org.springframework.stereotype.Component;
 
-/** Publica eventos de mantenimiento en el DirectExchange de RabbitMQ. */
+/**
+ * Publica eventos de mantenimiento a través del Transactional Outbox: los guarda en la misma
+ * transacción que el cambio de datos y OutboxRelay los envía al DirectExchange después del commit,
+ * marcándolos ENVIADO solo cuando el broker confirma.
+ */
 @Component
 public class MantenimientoEventPublisher {
 
-    private static final Logger log = LoggerFactory.getLogger(MantenimientoEventPublisher.class);
+    private final OutboxService outboxService;
 
-    private final RabbitTemplate rabbitTemplate;
-
-    public MantenimientoEventPublisher(RabbitTemplate rabbitTemplate) {
-        this.rabbitTemplate = rabbitTemplate;
+    public MantenimientoEventPublisher(OutboxService outboxService) {
+        this.outboxService = outboxService;
     }
 
+    /** Debe llamarse dentro de una transacción (la del caso de uso). */
     public void publicar(MantenimientoEvent evento) {
-        String routingKey = evento.routingKey();
-        rabbitTemplate.convertAndSend(RabbitNames.MANTENIMIENTO_EXCHANGE, routingKey, evento);
-        log.info("[RabbitMQ] Publicado en '{}' con routing key '{}': mantenimiento #{} (área #{}, reportes {})",
-                RabbitNames.MANTENIMIENTO_EXCHANGE, routingKey,
-                evento.mantenimientoId(), evento.areaVerdeId(), evento.reporteIds());
+        outboxService.registrar(RabbitNames.MANTENIMIENTO_EXCHANGE, evento.routingKey(), evento,
+                "mantenimiento:" + evento.mantenimientoId());
     }
 }

@@ -5,6 +5,7 @@ import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Envelope;
 import com.rabbitmq.client.GetResponse;
+import com.areasverdes.reportes.outbox.OutboxService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -68,7 +70,7 @@ class DlqLockConcurrenciaTest {
         DlqAdminService service = new DlqAdminService(rabbitTemplate, amqpAdmin, new ObjectMapper(), lock);
         MensajeriaMonitor monitor = new MensajeriaMonitor(amqpAdmin,
                 new MensajeriaMonitorProperties(true, 30000, 0, 100, 1,
-                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), lock);
+                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), lock, mock(OutboxService.class));
 
         CountDownLatch inspeccionEnCurso = new CountDownLatch(1);
         CountDownLatch liberarInspeccion = new CountDownLatch(1);

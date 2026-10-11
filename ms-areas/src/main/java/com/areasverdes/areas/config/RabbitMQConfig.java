@@ -18,6 +18,7 @@ import org.springframework.boot.autoconfigure.amqp.RabbitTemplateConfigurer;
 import org.springframework.boot.autoconfigure.amqp.SimpleRabbitListenerContainerFactoryConfigurer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import com.areasverdes.areas.outbox.CallbacksPublicacion;
 
 /**
  * RabbitMQ en ms-areas. Los mensajes viajan como JSON para no compartir clases Java.
@@ -53,6 +54,9 @@ public class RabbitMQConfig {
         RabbitTemplate template = new RabbitTemplate();
         configurer.configure(template, connectionFactory);
         template.setMessageConverter(jsonMessageConverter);
+        // Ack del productor: loguea confirms (ack/nack) y returns (mensajes no enrutables, mandatory=true).
+        template.setConfirmCallback(CallbacksPublicacion.confirm());
+        template.setReturnsCallback(CallbacksPublicacion.returns());
         return template;
     }
 

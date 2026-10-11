@@ -3,7 +3,7 @@ import { Injectable } from '@angular/core';
 import { Observable, of } from 'rxjs';
 import { delay } from 'rxjs/operators';
 import { environment } from '../../../environments/environment';
-import { EstadoMensajeria, EstadoSimulacion, MensajeDlq, ResultadoReproceso } from '../models/mensajeria.model';
+import { EstadoMensajeria, EstadoSimulacion, MensajeDlq, OutboxResumen, ResultadoReproceso, ServicioOutbox } from '../models/mensajeria.model';
 
 /**
  * Administración de la mensajería RabbitMQ (ms-reportes). Todos los endpoints son de Admin
@@ -43,6 +43,26 @@ export class MensajeriaService {
   purgar(): Observable<{ eliminados: number }> {
     if (this.demo) return of({ eliminados: 0 }).pipe(delay(120));
     return this.http.delete<{ eliminados: number }>(`${this.baseUrl}/dlq`);
+  }
+
+  /** Outbox de un microservicio (cada uno tiene el suyo, en su propia base). */
+  outbox(servicio: ServicioOutbox): Observable<OutboxResumen> {
+    if (this.demo) {
+      return of<OutboxResumen>({
+        servicio, conteo: { PENDIENTE: 0, ENVIADO: 0, FALLIDO: 0 }, pendientesAntiguos: 0, pendientesYFallidos: [], ultimos: []
+      }).pipe(delay(120));
+    }
+    return this.http.get<OutboxResumen>(`${this.baseOutbox(servicio)}/admin/outbox`);
+  }
+
+  /** Vuelve los FALLIDO de ese microservicio a PENDIENTE. */
+  reintentarFallidosOutbox(servicio: ServicioOutbox): Observable<{ reintentados: number }> {
+    if (this.demo) return of({ reintentados: 0 }).pipe(delay(120));
+    return this.http.post<{ reintentados: number }>(`${this.baseOutbox(servicio)}/admin/outbox/reintentar-fallidos`, null);
+  }
+
+  private baseOutbox(servicio: ServicioOutbox): string {
+    return servicio === 'ms-areas' ? environment.areasApiBaseUrl : environment.reportesApiBaseUrl;
   }
 
   /** Solo existe con el perfil "local" del backend: si falla, el toggle se oculta. */

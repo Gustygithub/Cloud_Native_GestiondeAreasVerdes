@@ -1,5 +1,6 @@
 package com.areasverdes.reportes.event;
 
+import com.areasverdes.reportes.outbox.OutboxService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -7,24 +8,17 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.amqp.AmqpConnectException;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
-import java.net.ConnectException;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
 class ReporteEventPublisherTest {
 
     @Mock
-    private RabbitTemplate rabbitTemplate;
+    private OutboxService outboxService;
 
     @InjectMocks
     private ReporteEventPublisher publisher;
@@ -46,20 +40,11 @@ class ReporteEventPublisherTest {
     }
 
     @Test
-    void publicaEnElTopicExchangeConLaRoutingKeyDelEvento() {
+    void vaAlOutboxConElTopicExchangeLaRoutingKeyYElAgregado() {
         ReporteEvent e = evento("PODA", "PENDIENTE");
 
         publisher.publicar(e);
 
-        verify(rabbitTemplate).convertAndSend("reportes.events", "reporte.creado.poda", e);
-    }
-
-    @Test
-    void elRelayNoPropagaErroresDelBrokerTrasElCommit() {
-        doThrow(new AmqpConnectException(new ConnectException("broker caído")))
-                .when(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
-        ReporteEventRelay relay = new ReporteEventRelay(publisher);
-
-        assertThatCode(() -> relay.alConfirmarTransaccion(evento("BASURA", "PENDIENTE"))).doesNotThrowAnyException();
+        verify(outboxService).registrar("reportes.events", "reporte.creado.poda", e, "reporte:3");
     }
 }

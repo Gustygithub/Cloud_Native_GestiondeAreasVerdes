@@ -18,6 +18,7 @@ import org.springframework.boot.autoconfigure.amqp.RabbitTemplateConfigurer;
 import org.springframework.boot.autoconfigure.amqp.SimpleRabbitListenerContainerFactoryConfigurer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import com.areasverdes.reportes.outbox.CallbacksPublicacion;
 
 import static com.areasverdes.reportes.config.RabbitNames.*;
 
@@ -67,6 +68,9 @@ public class RabbitMQConfig {
         RabbitTemplate template = new RabbitTemplate();
         configurer.configure(template, connectionFactory);  // incluye spring.rabbitmq.template.reply-timeout
         template.setMessageConverter(jsonMessageConverter);
+        // Ack del productor: loguea confirms (ack/nack) y returns (mensajes no enrutables, mandatory=true).
+        template.setConfirmCallback(CallbacksPublicacion.confirm());
+        template.setReturnsCallback(CallbacksPublicacion.returns());
         // Request/Reply: usar el correlationId que pone AreasRpcClient (un UUID por solicitud) en vez de
         // uno interno, para poder registrar el MISMO id en el cliente y en el servidor. No afecta a los
         // envíos sin respuesta (convertAndSend).

@@ -7,9 +7,9 @@ import com.areasverdes.reportes.entity.Ciudadano;
 import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
 import com.areasverdes.reportes.event.ReporteEvent;
+import com.areasverdes.reportes.event.ReporteEventPublisher;
 import com.areasverdes.reportes.repository.CiudadanoRepository;
 import com.areasverdes.reportes.repository.ReporteRepository;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,13 +23,13 @@ public class ReporteService {
     private final CiudadanoRepository ciudadanoRepository;
     /** RPC sobre RabbitMQ o HTTP, según app.areas.consulta-modo (ver ValidadorAreaConfig). */
     private final ValidadorArea validadorArea;
-    /** Eventos de dominio: ReporteEventRelay los publica en RabbitMQ tras el commit. */
-    private final ApplicationEventPublisher eventPublisher;
+    /** Eventos de dominio: se guardan en el outbox en la misma transacción (Transactional Outbox). */
+    private final ReporteEventPublisher eventPublisher;
 
     public ReporteService(ReporteRepository reporteRepository,
                            CiudadanoRepository ciudadanoRepository,
                            ValidadorArea validadorArea,
-                           ApplicationEventPublisher eventPublisher) {
+                           ReporteEventPublisher eventPublisher) {
         this.reporteRepository = reporteRepository;
         this.ciudadanoRepository = ciudadanoRepository;
         this.validadorArea = validadorArea;
@@ -53,8 +53,8 @@ public class ReporteService {
         reporte.setCreadoPor(email);
 
         Reporte guardado = reporteRepository.save(reporte);
-        // reporte.creado.<categoria>: se publica recién tras el commit (ReporteEventRelay).
-        eventPublisher.publishEvent(ReporteEvent.de(guardado));
+        // reporte.creado.<categoria>: queda en el outbox con el reporte; OutboxRelay lo envía tras el commit.
+        eventPublisher.publicar(ReporteEvent.de(guardado));
         return guardado;
     }
 
@@ -82,7 +82,7 @@ public class ReporteService {
         reporte.setEstado(nuevoEstado);
         Reporte guardado = reporteRepository.save(reporte);
         if (pasaAResuelto) {
-            eventPublisher.publishEvent(ReporteEvent.de(guardado));
+            eventPublisher.publicar(ReporteEvent.de(guardado));
         }
         return guardado;
     }
@@ -112,7 +112,7 @@ public class ReporteService {
         List<Reporte> guardados = reporteRepository.saveAll(reportes);
         // reporte.resuelto.<categoria>: uno por reporte que RECIÉN pasó a RESUELTO. Si el mensaje
         // de mantenimiento se reentrega (idempotente), los que ya estaban resueltos no se republican.
-        resueltosAhora.forEach(r -> eventPublisher.publishEvent(ReporteEvent.de(r)));
+        resueltosAhora.forEach(r -> eventPublisher.publicar(ReporteEvent.de(r)));
         return guardados;
     }
 
