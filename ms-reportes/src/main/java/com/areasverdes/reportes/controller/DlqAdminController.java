@@ -39,7 +39,8 @@ public class DlqAdminController {
     @GetMapping
     public List<MensajeDlq> listar(@RequestParam(defaultValue = "20") int limit, @AuthenticationPrincipal Jwt jwt) {
         validarLimite(limit);
-        log.info("[DLQ] {} solicitó inspeccionar hasta {} mensaje(s)", usuario(jwt), limit);
+        // DEBUG: el panel de Mensajería lo consulta periódicamente (auto-actualizar).
+        log.debug("[DLQ] {} solicitó inspeccionar hasta {} mensaje(s)", usuario(jwt), limit);
         return dlqAdminService.listar(limit);
     }
 

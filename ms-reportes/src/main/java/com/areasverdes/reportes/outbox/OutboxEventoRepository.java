@@ -21,6 +21,9 @@ public interface OutboxEventoRepository extends JpaRepository<OutboxEvento, Long
 
     List<OutboxEvento> findTop20ByOrderByIdDesc();
 
+    /** Los últimos ENVIADOS por hora de envío (para el panel). */
+    List<OutboxEvento> findTop5ByEstadoOrderByEnviadoEnDesc(EstadoOutbox estado);
+
     List<OutboxEvento> findTop50ByEstadoInOrderByIdAsc(Collection<EstadoOutbox> estados);
 
     @Transactional

@@ -76,4 +76,24 @@ class OutboxServiceTest {
         assertThat(log.split("\\[ALERTA\\] Outbox con 2", -1)).hasSize(2);
         assertThat(log).contains("[RECUPERADO] Outbox sin eventos pendientes antiguos");
     }
+
+    @Test
+    void elResumenIncluyeLosUltimosCincoEnviadosAunqueHayaPendientes() {
+        OutboxEvento enviado = new OutboxEvento("ex", "rk.enviado", "{}", "com.Ejemplo", "agg:1");
+        enviado.setId(8L);
+        enviado.marcarEnviado();
+        OutboxEvento pendiente = new OutboxEvento("ex", "rk.pendiente", "{}", "com.Ejemplo", "agg:2");
+        pendiente.setId(9L);
+        when(repository.findTop5ByEstadoOrderByEnviadoEnDesc(EstadoOutbox.ENVIADO)).thenReturn(java.util.List.of(enviado));
+        when(repository.findTop20ByOrderByIdDesc()).thenReturn(java.util.List.of(pendiente));
+
+        OutboxResumen resumen = service.resumen();
+
+        assertThat(resumen.ultimosEnviados()).singleElement().satisfies(e -> {
+            assertThat(e.id()).isEqualTo(8L);
+            assertThat(e.estado()).isEqualTo("ENVIADO");
+            assertThat(e.enviadoEn()).isNotNull();
+        });
+        assertThat(resumen.ultimos()).extracting(OutboxEventoDto::id).containsExactly(9L);
+    }
 }

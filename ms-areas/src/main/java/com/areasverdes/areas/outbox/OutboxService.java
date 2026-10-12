@@ -72,7 +72,9 @@ public class OutboxService {
                 .findTop50ByEstadoInOrderByIdAsc(EnumSet.of(EstadoOutbox.PENDIENTE, EstadoOutbox.FALLIDO))
                 .stream().map(OutboxEventoDto::from).toList();
         List<OutboxEventoDto> ultimos = repository.findTop20ByOrderByIdDesc().stream().map(OutboxEventoDto::from).toList();
-        return new OutboxResumen(SERVICIO, conteo, pendientesAntiguos(), pendientesYFallidos, ultimos);
+        List<OutboxEventoDto> ultimosEnviados = repository.findTop5ByEstadoOrderByEnviadoEnDesc(EstadoOutbox.ENVIADO)
+                .stream().map(OutboxEventoDto::from).toList();
+        return new OutboxResumen(SERVICIO, conteo, pendientesAntiguos(), pendientesYFallidos, ultimos, ultimosEnviados);
     }
 
     /** PENDIENTE creados hace más de outbox.alerta-pendientes-ms. */

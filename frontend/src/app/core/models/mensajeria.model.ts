@@ -68,4 +68,6 @@ export interface OutboxResumen {
   pendientesAntiguos: number;
   pendientesYFallidos: OutboxEvento[];
   ultimos: OutboxEvento[];
+  /** Los 5 ENVIADO más recientes por hora de envío. */
+  ultimosEnviados: OutboxEvento[];
 }

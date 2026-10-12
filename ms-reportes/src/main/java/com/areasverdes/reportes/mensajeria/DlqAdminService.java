@@ -62,7 +62,8 @@ public class DlqAdminService {
             QueueInformation info = rabbitAdmin.getQueueInfo(MANTENIMIENTO_DLQ);
             return info == null ? 0L : (long) info.getMessageCount();
         });
-        log.info("[DLQ] Consulta de cantidad: {} mensaje(s) en {}", cantidad, MANTENIMIENTO_DLQ);
+        // DEBUG: lo consultan el panel (cada 5 s con auto-actualizar) y otros flujos de lectura.
+        log.debug("[DLQ] Consulta de cantidad: {} mensaje(s) en {}", cantidad, MANTENIMIENTO_DLQ);
         return cantidad;
     }
 
@@ -90,7 +91,7 @@ public class DlqAdminService {
             return leidos;
         }));
         List<MensajeDlq> resultado = mensajes == null ? List.of() : mensajes;
-        log.info("[DLQ] Inspección: {} mensaje(s) leído(s) sin consumir (límite {})", resultado.size(), maximo);
+        log.debug("[DLQ] Inspección: {} mensaje(s) leído(s) sin consumir (límite {})", resultado.size(), maximo);
         return resultado;
     }
 

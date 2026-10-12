@@ -49,7 +49,8 @@ export class MensajeriaService {
   outbox(servicio: ServicioOutbox): Observable<OutboxResumen> {
     if (this.demo) {
       return of<OutboxResumen>({
-        servicio, conteo: { PENDIENTE: 0, ENVIADO: 0, FALLIDO: 0 }, pendientesAntiguos: 0, pendientesYFallidos: [], ultimos: []
+        servicio, conteo: { PENDIENTE: 0, ENVIADO: 0, FALLIDO: 0 }, pendientesAntiguos: 0, pendientesYFallidos: [], ultimos: [],
+        ultimosEnviados: []
       }).pipe(delay(120));
     }
     return this.http.get<OutboxResumen>(`${this.baseOutbox(servicio)}/admin/outbox`);

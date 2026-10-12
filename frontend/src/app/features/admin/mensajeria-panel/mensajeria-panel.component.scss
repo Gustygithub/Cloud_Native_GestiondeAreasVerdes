@@ -40,6 +40,9 @@ code { font-size: .82rem; }
 .badge-pendiente-ob { color: var(--st-pendiente); background: var(--st-pendiente-bg); }
 .badge-fallido-ob { color: var(--st-error); background: var(--st-error-bg); }
 .badge-enviado-ob { color: var(--st-resuelto); background: var(--st-resuelto-bg); }
+.ultima { margin: -.3rem 0 .6rem; }
+.sin-pendientes { margin: 0 0 .5rem; }
+.fila-enviada td { opacity: .75; }
 
 /* ---- Toggle "Simular falla" ---- */
 .switch { display: inline-flex; align-items: center; gap: .5rem; font-size: .85rem; font-weight: 500; cursor: pointer; user-select: none; }
@@ -47,5 +50,6 @@ code { font-size: .82rem; }
 .pista { position: relative; width: 38px; height: 22px; border-radius: 999px; background: var(--line); transition: background .2s ease; }
 .perilla { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-sm); transition: transform .2s ease; }
 .switch.on .pista { background: var(--st-error); }
+.switch.switch-auto.on .pista { background: var(--st-resuelto); }
 .switch.on .perilla { transform: translateX(16px); }
 .switch input:focus-visible + .pista { outline: 2px solid var(--st-revision); outline-offset: 2px; }

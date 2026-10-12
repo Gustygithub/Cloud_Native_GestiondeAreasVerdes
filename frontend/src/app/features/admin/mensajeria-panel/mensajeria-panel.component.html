@@ -9,6 +9,11 @@
           <span>Simular falla</span>
         </label>
       }
+      <label class="switch switch-auto" [class.on]="autoActualizar" title="Refresca colas, DLQ y Outbox cada 5 s">
+        <input type="checkbox" [checked]="autoActualizar" (change)="toggleAutoActualizar()" />
+        <span class="pista"><span class="perilla"></span></span>
+        <span>Auto-actualizar</span>
+      </label>
       <button class="btn btn-ghost btn-sm" (click)="actualizar()" [disabled]="cargando">
         {{ cargando ? 'Actualizando…' : 'Actualizar' }}
       </button>
@@ -17,6 +22,9 @@
 
   @if (error) {
     <div class="alert">⚠️ {{ error }}</div>
+  }
+  @if (errorCarga) {
+    <div class="alert">⚠️ {{ errorCarga }}</div>
   }
   @if (info) {
     <div class="aviso">ℹ️ {{ info }}</div>
@@ -92,13 +100,20 @@
 
   <!-- ===== Outbox (eventos esperando el confirm del broker) ===== -->
   <div class="cabecera sub-cabecera">
-    <h3 class="sub">Outbox <span class="muted">· eventos guardados que aún no confirmó el broker</span></h3>
+    <h3 class="sub">Outbox <span class="muted">· eventos guardados y su confirmación por el broker</span></h3>
     <div class="acciones">
+      <button class="btn btn-ghost btn-sm" (click)="actualizarOutbox()" [disabled]="cargandoOutbox">
+        {{ cargandoOutbox ? 'Actualizando…' : 'Actualizar' }}
+      </button>
       <button class="btn btn-outline btn-sm" (click)="reintentarFallidosOutbox()" [disabled]="ocupado || totalFallidosOutbox === 0">
         Reintentar fallidos
       </button>
     </div>
   </div>
+  <p class="muted nota ultima">
+    Última actualización: {{ ultimaActualizacionOutbox ? (ultimaActualizacionOutbox | date:'HH:mm:ss') : '—' }}
+    @if (autoActualizar) { <span>· se actualiza cada 5 s</span> }
+  </p>
   <div class="outbox-resumen">
     @for (o of outboxes; track o.servicio) {
       <div class="outbox-servicio">
@@ -113,25 +128,29 @@
       </div>
     }
   </div>
+  @if (eventosOutbox.length === 0 && enviadosRecientes.length > 0) {
+    <p class="muted nota sin-pendientes">✅ Sin pendientes ni fallidos. Últimos enviados:</p>
+  }
   <div class="table-wrap">
     <table class="data">
       <thead>
-        <tr><th>Servicio</th><th>#</th><th>Routing key</th><th>Agregado</th><th>Estado</th><th>Intentos</th><th>Último error</th><th>Creado</th></tr>
+        <tr><th>Servicio</th><th>#</th><th>Routing key</th><th>Agregado</th><th>Estado</th><th>Intentos</th><th>Último error</th><th>Creado</th><th>Enviado</th></tr>
       </thead>
       <tbody>
-        @for (e of eventosOutbox; track e.servicio + e.id) {
-          <tr>
+        @for (e of filasOutbox; track e.servicio + e.id) {
+          <tr [class.fila-enviada]="e.estado === 'ENVIADO'">
             <td class="muted">{{ e.servicio }}</td>
             <td class="muted">{{ e.id }}</td>
             <td><code>{{ e.routingKey }}</code></td>
             <td class="muted">{{ e.agregado }}</td>
-            <td><span class="badge" [ngClass]="e.estado === 'FALLIDO' ? 'badge-fallido-ob' : 'badge-pendiente-ob'">{{ e.estado }}</span></td>
+            <td><span class="badge" [ngClass]="claseEstadoOutbox(e)">{{ e.estado }}</span></td>
             <td>{{ e.intentos }}</td>
             <td class="resumen">{{ e.ultimoError || '—' }}</td>
             <td class="muted">{{ e.creadoEn | date:'dd/MM/yyyy HH:mm:ss' }}</td>
+            <td class="muted">{{ e.enviadoEn ? (e.enviadoEn | date:'HH:mm:ss') : '—' }}</td>
           </tr>
         } @empty {
-          <tr><td class="empty" colspan="8">✅ No hay eventos pendientes ni fallidos.</td></tr>
+          <tr><td class="empty" colspan="9">Sin eventos recientes</td></tr>
         }
       </tbody>
     </table>
