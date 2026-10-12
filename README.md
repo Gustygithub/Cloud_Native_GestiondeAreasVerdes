@@ -14,6 +14,7 @@ Cloud_Native_GestiondeAreasVerdes/
   ms-areas/      Microservicio de Áreas Verdes + Mantenimientos (Spring Boot 3, puerto 8082)
   ms-reportes/   Microservicio de Reportes + Ciudadanos      (Spring Boot 3, puerto 8081)
   frontend/      Angular 19 + @azure/msal-angular
+  docker-compose.yml   RabbitMQ 4.2 (broker de mensajería, solo desarrollo local)
 ```
 
 ## Arquitectura de microservicios
@@ -28,25 +29,27 @@ validan el mismo JWT de Azure AD:
 | **ms-reportes** | `Ciudadano`, `Reporte` | `/api/reportes/**` |
 
 **Comunicación entre servicios (cross-service):** como los datos están repartidos, hay
-dos referencias por ID (no relaciones JPA) resueltas con llamadas HTTP resilientes:
+dos referencias por ID (no relaciones JPA): una se resuelve con una consulta **síncrona**
+(Request/Reply sobre RabbitMQ, o HTTP) y la otra con eventos **asíncronos** en RabbitMQ:
 
-- Al **crear un reporte**, ms-reportes llama a ms-areas para validar que el área existe
-  y guardar su nombre como snapshot ([`AreasClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasClient.java)).
-- Al **programar/completar un mantenimiento**, ms-areas llama a ms-reportes para cambiar
-  el estado de los reportes asociados ([`ReportesClient`](ms-areas/src/main/java/com/areasverdes/areas/client/ReportesClient.java)),
-  usando un **endpoint idempotente** (`PATCH /api/reportes/estado`).
+- Al **crear un reporte**, ms-reportes consulta a ms-areas para validar que el área existe
+  y guardar su nombre como snapshot. Por defecto lo hace con
+  [mensajería síncrona (Request/Reply)](#mensajería-síncrona-requestreply)
+  ([`AreasRpcClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasRpcClient.java));
+  con `app.areas.consulta-modo=http` usa la llamada HTTP original
+  ([`AreasClient`](ms-reportes/src/main/java/com/areasverdes/reportes/client/AreasClient.java)).
+- Al **programar/completar un mantenimiento**, ms-areas **publica un evento** en RabbitMQ y
+  ms-reportes lo consume para cambiar el estado de los reportes asociados. Ver
+  [Mensajería con RabbitMQ](#mensajería-con-rabbitmq). (Antes era una llamada HTTP con
+  [`ReportesClient`](ms-areas/src/main/java/com/areasverdes/areas/client/ReportesClient.java),
+  que se conserva pero ya no usa ese flujo).
 
-**Robustez de esas llamadas (Resilience4j):**
+**Robustez de la llamada HTTP (Resilience4j, modo `http`):**
 
 - **Timeouts** acotados en el `RestClient` (no se cuelga esperando al otro servicio).
 - **@Retry** con backoff: reintenta ante fallos transitorios (timeouts, 5xx).
 - **@CircuitBreaker**: si el otro servicio está caído, abre el circuito y responde **503**
   en vez de acumular esperas.
-- **Consistencia sin estado a medias**:
-  - al *programar*, los cambios locales van dentro de una transacción y la llamada
-    remota es el último paso; si falla, la transacción hace **rollback**.
-  - al *completar*, se aplican primero los cambios remotos (reportes → `RESUELTO`) y
-    solo si tienen éxito se confirman los locales ("remoto primero").
 - **Propagación del JWT**: cada servicio reenvía el token del usuario en la llamada, así
   el servicio destino también autentica y autoriza (no hay un canal "sin seguridad").
 
@@ -92,9 +95,12 @@ Cada microservicio levanta por defecto con perfil `local` (H2 en memoria, sin BD
 pero **sí necesita un tenant real de Entra** para crear el `JwtDecoder` al bootear: al
 arrancar descarga `<issuer>/.well-known/openid-configuration`, así que un issuer mal
 escrito hace fallar el arranque (no el primer request).
-Levantá los dos backends (en dos terminales) y el frontend:
+Primero el broker de mensajería y después los dos backends (en dos terminales) y el frontend:
 
 ```bash
+# Terminal 0 — RabbitMQ (raíz del repo)
+docker compose up -d
+
 # Terminal 1 — ms-reportes (puerto 8081)
 cd ms-reportes
 export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
@@ -113,8 +119,9 @@ npm install
 npm start
 ```
 
-`mvn test` **no** necesita Azure: los tests reemplazan el `JwtDecoder` real por un mock,
-así que corren aislados.
+`mvn test` **no** necesita Azure ni RabbitMQ: los tests reemplazan el `JwtDecoder` real y
+el `RabbitTemplate` por mocks, y los listeners no arrancan
+(`src/test/resources/application.properties`), así que corren aislados.
 
 ### Modo demo del frontend (para probar sin Azure)
 
@@ -224,8 +231,11 @@ Las **mismas** variables van en **los dos** servicios (ver los `application.yml`
 | `APP_PROFILE` | `local` (default, H2) o `prod` (Azure Database for PostgreSQL) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Solo si `APP_PROFILE=prod` |
 | `DB_SSLMODE` | Opcional; por defecto `require` (Azure exige SSL) |
-| `MS_AREAS_URL` | (ms-reportes) URL de ms-areas — default `http://localhost:8082` |
+| `MS_AREAS_URL` | (ms-reportes) URL de ms-areas — default `http://localhost:8082` (solo modo `http`) |
+| `OUTBOX_RELAY_HABILITADO` | Ciclo programado del outbox (default `true`); ver [Outbox](#ack-del-productor-y-transactional-outbox) |
+| `AREAS_CONSULTA_MODO` | (ms-reportes) `rabbit` (default, Request/Reply) o `http` — ver [Request/Reply](#mensajería-síncrona-requestreply) |
 | `MS_REPORTES_URL` | (ms-areas) URL de ms-reportes — default `http://localhost:8081` |
+| `RABBITMQ_URL` | Broker AMQP — default `amqp://guest:guest@localhost:5672/` (ver [Mensajería](#mensajería-con-rabbitmq)) |
 
 Ejemplo con los valores reales de este proyecto:
 
@@ -305,6 +315,799 @@ curl -i http://localhost:8081/api/reportes -H "Authorization: Bearer <access-tok
 
 Ambos exponen `GET /api/health` (público) para el health check del API Gateway.
 
+## Mensajería con RabbitMQ
+
+El flujo de mantenimientos es **asíncrono**: ms-areas (productor) publica eventos y
+ms-reportes (consumidor) reacciona. Se usa Spring AMQP con un **DirectExchange**: cada
+mensaje llega a las colas cuyo binding tiene exactamente su routing key.
+
+### Topología
+
+```
+                    ms-areas (productor)
+                            │  MantenimientoEventPublisher
+                            │  convertAndSend(exchange, routingKey, MantenimientoEvent)
+                            ▼
+          ┌───────────────────────────────────────┐
+          │  areas.mantenimiento.exchange (direct) │
+          └───────────────────────────────────────┘
+             │                   │                   │
+   rk: mantenimiento     rk: mantenimiento   rk: mantenimiento
+       .programado           .completado         .completado
+             │                   │                   │
+             ▼                   ▼                   ▼
+   ┌──────────────────────────────────┐   ┌────────────────────────────────────┐
+   │  reportes.mantenimiento.queue    │   │  notificaciones.completado.queue   │
+   │  (2 bindings)                    │   │  (1 binding)                       │
+   └──────────────────────────────────┘   └────────────────────────────────────┘
+             │                                        │
+             ▼                                        ▼
+   MantenimientoEventListener               MantenimientoEventListener
+     .actualizarReportes()                    .notificarCiudadanos()
+     PROGRAMADO → EN_MANTENIMIENTO            "[NOTIFICACIÓN] Reporte #X resuelto,
+     COMPLETADO → RESUELTO                     avisar a <email>"
+             │                                        │
+             └──── mensaje rechazado tras 3 intentos ─┘
+                              │  x-dead-letter-exchange
+                              ▼
+          areas.mantenimiento.dlx (direct) ──rk: mantenimiento.dead──▶ areas.mantenimiento.dlq
+```
+
+| Pieza | Dónde |
+|---|---|
+| Nombres (exchange, colas, routing keys) | `RabbitNames` en cada servicio (ms-areas solo conoce exchange + routing keys) |
+| Exchange (productor) | [`ms-areas/.../config/RabbitMQConfig.java`](ms-areas/src/main/java/com/areasverdes/areas/config/RabbitMQConfig.java) |
+| Exchange, colas, bindings, DLX/DLQ | [`ms-reportes/.../config/RabbitMQConfig.java`](ms-reportes/src/main/java/com/areasverdes/reportes/config/RabbitMQConfig.java) |
+| Evento | `MantenimientoEvent` (record en `event/` de **cada** servicio: `mantenimientoId`, `areaVerdeId`, `reporteIds`, `estado`, `ocurridoEn`) |
+| Publicación | `MantenimientoService` → `MantenimientoEventPublisher` → **outbox** (misma transacción) → `OutboxRelay` → exchange, con publisher confirms (ver [Ack del productor y Transactional Outbox](#ack-del-productor-y-transactional-outbox)) |
+| Consumo | [`MantenimientoEventListener`](ms-reportes/src/main/java/com/areasverdes/reportes/event/MantenimientoEventListener.java) |
+
+Detalles:
+
+- Los mensajes viajan como **JSON** (`Jackson2JsonMessageConverter`). ms-reportes usa
+  `TypePrecedence.INFERRED`: ignora el header `__TypeId__` (que trae la clase de ms-areas)
+  y deserializa al tipo del parámetro del listener. No se comparten clases Java.
+- Listener: `acknowledge-mode: auto`, `prefetch: 10`, **3 intentos** con backoff
+  (1 s, 2 s) y `default-requeue-rejected: false`; si sigue fallando, el mensaje va a la
+  **DLQ** en vez de reintentarse en bucle (p. ej. un `estado` desconocido: se rechaza con
+  `AmqpRejectAndDontRequeueException` y, agotados los intentos, termina en la DLQ).
+- Los mensajes no traen JWT: el listener llama a `ReporteService`, que no tiene
+  `@PreAuthorize` (los roles se chequean solo en el controller). Ese camino no se expone
+  por REST.
+
+### Levantar el broker
+
+```bash
+docker compose up -d
+```
+
+Levanta `rabbitmq:4.2-management` (AMQP en `5672`, panel en `15672`, usuario/clave
+`guest`/`guest`, datos en el volumen `rabbitmq_data`) e importa al arrancar
+`rabbitmq/definitions.json` (usuario `guest` + políticas de retención, ver
+[Retención](#políticas-de-retención)). Esperá a que `docker compose ps`
+lo muestre como `healthy`. La topología la crea ms-reportes al conectarse, así que
+**arrancá ms-reportes antes de publicar**: si el exchange no tiene colas enlazadas, los
+mensajes se descartan.
+
+### Probar el flujo de punta a punta
+
+1. `docker compose up -d` y luego los dos microservicios y el frontend (ver
+   [Cómo correrlo local](#cómo-correrlo-local)).
+2. Entrá como **Ciudadano** y creá un reporte (queda `PENDIENTE`).
+3. Entrá como **Admin** y **programá un mantenimiento** para esa área, asociando el reporte.
+   - log de ms-areas: `[OUTBOX] Evento #N registrado: mantenimiento.programado ...` y
+     `[CONFIRM] Broker confirmó mantenimiento.programado (id outbox-areas-N)`
+   - log de ms-reportes: `[RabbitMQ] reportes.mantenimiento.queue recibió mantenimiento #N en estado PROGRAMADO ...`
+   - el reporte pasa a `EN_MANTENIMIENTO`.
+4. **Completá el mantenimiento** (`PATCH /api/mantenimientos/{id}/estado` con `COMPLETADO`).
+   - log de ms-areas: `... routing key 'mantenimiento.completado' ...`
+   - log de ms-reportes: el mismo evento llega a **las dos** colas:
+     `reportes.mantenimiento.queue recibió ... COMPLETADO` y
+     `[NOTIFICACIÓN] Reporte #X resuelto, avisar a <email>`.
+   - el reporte pasa a `RESUELTO` y el área vuelve a `ACTIVA`.
+5. Abrí **http://localhost:15672** (`guest`/`guest`):
+   - *Exchanges → areas.mantenimiento.exchange → Bindings*: los 3 bindings.
+   - *Queues*: las 3 colas, con los mensajes publicados/entregados en los gráficos.
+   - Para ver el dead letter, publicá a mano desde el exchange un mensaje con routing key
+     `mantenimiento.programado`, propiedad `content_type = application/json` y payload
+     `{"mantenimientoId":1,"reporteIds":[1],"estado":"CANCELADO"}`: tras 3 intentos
+     termina en `areas.mantenimiento.dlq`.
+
+### Producción
+
+Los dos servicios leen el broker de `RABBITMQ_URL` (`spring.rabbitmq.addresses`), p. ej.
+`amqps://usuario:clave@host:5671/vhost` (TLS). Azure no ofrece RabbitMQ gestionado: se
+puede usar un contenedor (Azure Container Apps / Container Instances con volumen), una VM
+o un servicio externo como CloudAMQP. La clave va en la variable de entorno, nunca en el
+repo.
+
+### Consistencia eventual
+
+- ms-areas **ya no espera** a ms-reportes: si ms-reportes está caído, el mantenimiento se
+  programa igual y los mensajes esperan en la cola durable hasta que vuelva. A cambio,
+  durante unos instantes el área puede figurar `EN_MANTENIMIENTO` mientras sus reportes
+  todavía aparecen `PENDIENTE` (lo mismo con `RESUELTO` al completar).
+- El evento se guarda en el **outbox** en la misma transacción que el mantenimiento: si hay
+  rollback, no queda evento; si confirma, el `OutboxRelay` lo publica y lo reintenta hasta que
+  el broker lo confirme, **aunque RabbitMQ esté caído** en ese momento. Ningún evento se pierde.
+  Ver [Ack del productor y Transactional Outbox](#ack-del-productor-y-transactional-outbox).
+- El consumidor es **idempotente** (`cambiarEstadoLote` aplica un estado fijo), así que
+  una reentrega del mismo mensaje no causa daño.
+
+## Administración, retención y alertas
+
+Complementa la [mensajería](#mensajería-con-rabbitmq): qué hacer con los mensajes que
+fallan, cuánto tiempo se guardan y cómo enterarse cuando algo anda mal. Todo vive en
+ms-reportes (paquete `mensajeria/`) y en la sección **Mensajería** del Panel Admin.
+
+### Endpoints (solo rol Admin)
+
+Protegidos con `@PreAuthorize("hasAuthority('ROLE_Admin')")`, igual que el resto de los
+endpoints de Admin: sin token → **401**, con rol Ciudadano → **403**. Si el broker no
+responde → **503**.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/api/admin/dlq/count` | Cantidad de mensajes en `areas.mantenimiento.dlq` (`getQueueInfo`) |
+| GET | `/api/admin/dlq?limit=20` | Lista mensajes **sin consumirlos**: body (JSON si se puede), contentType y `x-death` |
+| POST | `/api/admin/dlq/reprocesar?limit=N` | Republica cada mensaje **solo en la cola donde falló** y lo saca de la DLQ |
+| DELETE | `/api/admin/dlq` | Purga la DLQ; devuelve cuántos se eliminaron |
+| GET | `/api/admin/mensajeria/estado` | Mensajes y consumidores por cola + alertas activas |
+| GET/POST | `/api/admin/dlq/simular-falla?activo=true\|false` | Interruptor de falla simulada (**solo perfil `local`**) |
+
+`limit` va de 1 a 500. Cada acción queda en el log con el prefijo `[DLQ]` y el usuario
+que la pidió, p. ej. `[DLQ] admin@... solicitó reprocesar hasta 500 mensaje(s)`.
+
+**Cómo funciona por dentro** ([`DlqAdminService`](ms-reportes/src/main/java/com/areasverdes/reportes/mensajeria/DlqAdminService.java)):
+
+- **Listar sin consumir**: en un mismo canal hace `basicGet(dlq, autoAck=false)` hasta el
+  límite y al final `basicNack(tag, false, requeue=true)` de cada uno: los mensajes vuelven
+  a la DLQ intactos (quedan marcados como *redelivered*).
+- **Reprocesar**: por cada mensaje toma de `x-death` la cola donde murió (`queue`) y lo publica
+  en el **exchange por defecto** (`""`) con esa cola como routing key, con el mismo body y
+  contentType. El exchange por defecto entrega directo a la cola cuyo nombre es la routing key,
+  así que el mensaje vuelve **solo** a la cola que falló. Recién **cuando el broker confirmó la
+  publicación** (*publisher confirms*) hace `basicAck` en la DLQ. Si la publicación falla, o la
+  cola destino no existe (el exchange por defecto descartaría el mensaje sin avisar), el mensaje
+  se devuelve a la DLQ y no se pierde. Se quitan los headers `x-death`/`x-first-death-*`/`x-last-death-*`
+  y se suma 1 al header propio `x-dlq-reprocesos` para dejar trazabilidad.
+- **Purgar**: `purgeQueue` de la DLQ.
+
+### El header `x-death`
+
+Cuando RabbitMQ hace dead-lettering de un mensaje le agrega `x-death`: una lista con una
+entrada por cada par (cola, motivo), la más reciente primero:
+
+| Campo | Ejemplo | Significado |
+|---|---|---|
+| `queue` | `reportes.mantenimiento.queue` | Cola de la que salió |
+| `reason` | `rejected` / `expired` / `maxlen` | Rechazado sin reencolar / venció su TTL / la cola llegó a `max-length` |
+| `count` | `1` | Cuántas veces murió en esa cola por ese motivo |
+| `time` | `2026-10-10T11:15:13Z` | Cuándo |
+| `exchange` | `areas.mantenimiento.exchange` | Exchange al que se publicó **originalmente** |
+| `routing-keys` | `["mantenimiento.programado"]` | Routing key **original** |
+
+El reproceso usa el campo `queue` de `x-death`: es la única forma de saber a qué cola
+devolver el mensaje, porque el envelope en la DLQ solo trae la routing key de dead-letter
+(`mantenimiento.dead`, que lleva al DLX). `exchange` y `routing-keys` se muestran en el panel
+como referencia, pero **no** se usan para republicar.
+
+**¿Por qué el exchange por defecto y no el original?** Republicar en
+`areas.mantenimiento.exchange` entregaría el mensaje a **todas** las colas enlazadas a su
+routing key. Un `mantenimiento.completado` que falló solo en `reportes.mantenimiento.queue`
+volvería a llegar también a `notificaciones.completado.queue` y la notificación al ciudadano
+se repetiría. Con el exchange por defecto y `routing key = x-death[0].queue`, la cola que ya
+lo procesó bien no lo vuelve a recibir.
+
+### Políticas de retención
+
+Se aplican con **políticas** de RabbitMQ y no con argumentos de cola: cambiar los argumentos
+de una cola ya declarada provoca `PRECONDITION_FAILED`, mientras que una política se puede
+cambiar en caliente sin tocar las colas ni el código. Están en
+[`rabbitmq/definitions.json`](rabbitmq/definitions.json), que el broker importa al arrancar
+(`load_definitions` en [`rabbitmq/rabbitmq.conf`](rabbitmq/rabbitmq.conf), montado en
+`/etc/rabbitmq/conf.d/` para sumarse a la configuración de la imagen).
+
+| Política | Pattern | `message-ttl` | `max-length` | Por qué |
+|---|---|---|---|---|
+| `retencion-dlq` | `^areas\.mantenimiento\.dlq$` | 604800000 (7 días) | 1000 | Da una semana para revisar y reprocesar; el tope evita que una falla masiva llene el disco |
+| `retencion-trabajo` | `^(reportes\.mantenimiento\|notificaciones\.completado\|areas\.reportes\|cuadrilla\.poda\|auditoria\.reportes)\.queue$` | 86400000 (24 h) | 10000 | Un evento de más de un día ya no es "en tiempo real": mejor que vaya a la DLQ para revisarlo. Cubre las 5 colas de trabajo (mantenimientos y suscriptores Pub/Sub) |
+
+- Como las colas de trabajo tienen `x-dead-letter-exchange`, un mensaje que **expira** o se
+  descarta por **max-length** no se pierde: llega a la DLQ con `reason` `expired` o `maxlen`.
+- En la DLQ (que no tiene DLX) lo que vence a los 7 días, o lo más viejo al superar 1000
+  mensajes (`overflow: drop-head`, el comportamiento por defecto), **se descarta**.
+- `definitions.json` incluye el usuario `guest` con permisos sobre `/`: cuando hay
+  definiciones para cargar, RabbitMQ **no** crea el usuario por defecto.
+
+Ver las políticas: panel → *Admin → Policies*, o
+`docker exec areasverdes-rabbitmq rabbitmqctl list_policies`.
+
+#### Aplicar un cambio de política sin recrear el contenedor
+
+`definitions.json` se importa solo al **arrancar** el broker. Si el contenedor ya estaba
+levantado cuando se agregaron las colas de [Publish/Subscribe](#publishsubscribe) al pattern
+de `retencion-trabajo`, aplicalo en caliente (mismo nombre de política = se reemplaza):
+
+```bash
+docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+```
+
+Verificalo con `rabbitmqctl list_queues name policy`: las 5 colas de trabajo deben mostrar
+`retencion-trabajo` y la DLQ `retencion-dlq`. Las colas no se tocan: la política se aplica
+sobre las existentes sin `PRECONDITION_FAILED`.
+
+#### Demostrar la expiración en vivo (sin reiniciar)
+
+1. Bajá el TTL de `retencion-trabajo` a 30 s (desde el panel, *Admin → Policies →
+   retencion-trabajo*, cambiando `message-ttl` a `30000`, o por consola):
+   ```bash
+   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
+   ```
+2. **Detené ms-reportes** (Ctrl+C) para que nadie consuma la cola.
+3. Programá un mantenimiento desde el Panel Admin (ms-areas publica igual: no depende de ms-reportes).
+4. Esperá 30 s. En el panel de RabbitMQ, `reportes.mantenimiento.queue` pasa de 1 a 0
+   mensajes y `areas.mantenimiento.dlq` de 0 a 1.
+5. Volvé a levantar ms-reportes y mirá la sección **Mensajería → Mensajes fallidos (DLQ)**:
+   motivo **Expirado (TTL)**. Con *Reprocesar todos* se aplica normalmente.
+6. **Restaurá la política** (24 h):
+   ```bash
+   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+   ```
+   También se restaura sola con `docker compose restart rabbitmq` (vuelve a importar
+   `definitions.json`).
+
+### Alertas
+
+[`MensajeriaMonitor`](ms-reportes/src/main/java/com/areasverdes/reportes/mensajeria/MensajeriaMonitor.java)
+revisa las colas cada 30 s (`@Scheduled`, habilitado con `@EnableScheduling` en
+`SchedulingConfig`) usando `getQueueInfo`:
+
+| Condición | Log |
+|---|---|
+| DLQ con más de `umbral-dlq` mensajes | `WARN [ALERTA] DLQ con N mensajes sin procesar` |
+| Cola de trabajo con más de `umbral-acumulacion` mensajes | `WARN [ALERTA] Acumulación en <cola>` |
+| Cola de trabajo con menos de `min-consumidores` | `WARN [ALERTA] <cola> sin consumidores` |
+| El broker no responde | `WARN [ALERTA] No se puede conectar con RabbitMQ: ...` |
+
+- **Sin spam**: cada alerta se registra una sola vez, cuando aparece; mientras siga activa no
+  se repite. Cuando desaparece se registra la recuperación (`INFO [RECUPERADO] ...`).
+- **Broker caído**: se registra la alerta y la aplicación sigue funcionando (el monitor
+  nunca deja escapar la excepción).
+- Las alertas activas se ven en `GET /api/admin/mensajeria/estado` y destacadas en el panel.
+
+Umbrales en `ms-reportes/src/main/resources/application.yml`:
+
+```yaml
+mensajeria:
+  monitor:
+    habilitado: ${MENSAJERIA_MONITOR_HABILITADO:true}
+    intervalo-ms: 30000
+    umbral-dlq: 0
+    umbral-acumulacion: 100
+    min-consumidores: 1
+```
+
+### Prefetch y reintentos (recordatorio)
+
+El listener usa `prefetch: 10`: RabbitMQ le entrega hasta 10 mensajes sin confirmar a la vez
+por consumidor (buen equilibrio entre rendimiento y reparto si hubiera varias instancias).
+Con `acknowledge-mode: auto`, cada mensaje se confirma al terminar bien el listener. Si
+falla, se reintenta **3 veces** dentro del consumidor (backoff 1 s → 2 s) y luego se rechaza
+con `requeue=false` (`default-requeue-rejected: false`) → DLX → DLQ con `reason: rejected`.
+
+### Simular una falla transitoria (perfil `local`)
+
+`SimuladorFalla` es un interruptor en memoria que **solo existe con `APP_PROFILE=local`**
+(en `prod` el endpoint responde 404 y el panel oculta el toggle). Activo, el listener de
+`reportes.mantenimiento.queue` lanza `Falla simulada: base de datos no disponible` antes de
+procesar.
+
+### Guion de demo completo
+
+Requisitos: `docker compose up -d`, ms-reportes, ms-areas y el frontend levantados
+(ver [Cómo correrlo local](#cómo-correrlo-local)), sesión iniciada como **Admin**.
+
+1. **Estado sano**: Panel Admin → **Mensajería**. Las dos colas de trabajo con 1 consumidor,
+   DLQ en 0, sin alertas.
+2. **Falla transitoria**: activá **Simular falla**. Programá un mantenimiento.
+   - Log de ms-reportes: el mismo evento se recibe 3 veces (a los 0 s, 1 s y 3 s) y luego
+     `Retries exhausted ... RejectAndDontRequeueRecoverer`.
+   - **Actualizar** → aparece en *Mensajes fallidos (DLQ)*: origen `reportes.mantenimiento.queue`,
+     motivo **Rechazado**, routing key `mantenimiento.programado`.
+   - Hasta 30 s después, log: `[ALERTA] DLQ con 1 mensajes sin procesar` (y la alerta
+     destacada en el panel).
+   - El reporte sigue `PENDIENTE` (el mantenimiento sí quedó programado: consistencia eventual).
+3. **Recuperación**: desactivá **Simular falla** → **Reprocesar todos**.
+   - Log: `[DLQ] Reprocesado (tag N) → cola 'reportes.mantenimiento.queue' (exchange por defecto; routing key original 'mantenimiento.programado')`
+     y el listener lo procesa.
+   - El reporte pasa a `EN_MANTENIMIENTO`, la DLQ queda en 0 y en el siguiente ciclo:
+     `[RECUPERADO] DLQ sin mensajes pendientes`.
+4. **Consumidor caído**: detené ms-reportes. En el panel de RabbitMQ las colas quedan con 0
+   consumidores. Al volver a levantarlo, el monitor arranca en limpio. (Para ver la alerta
+   `sin consumidores` en el log sin bajar todo ms-reportes, se puede subir `min-consumidores`
+   a 2.)
+5. **Expiración por TTL**: seguí [Demostrar la expiración en vivo](#demostrar-la-expiración-en-vivo-sin-reiniciar);
+   el mensaje aparece con motivo **Expirado (TTL)**.
+6. **Purgar**: con mensajes en la DLQ, **Purgar** → confirmar → log
+   `[DLQ] Purga: N mensaje(s) eliminado(s)`.
+
+### Prueba contra un broker real (opcional)
+
+`MensajeriaBrokerIT` recorre el ciclo falla → DLQ (con `x-death` real) → reproceso → purga
+contra el RabbitMQ de `docker compose`. No corre con `mvn test`; se ejecuta a mano, con
+ms-reportes **detenido** (si no, competirían por los mensajes):
+
+```bash
+cd ms-reportes && mvn test -Dtest=MensajeriaBrokerIT -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+## Publish/Subscribe
+
+Además del flujo de mantenimientos (DirectExchange, un consumidor por cola según routing key
+exacta), los **eventos de reportes** se difunden con un **TOPIC exchange**: ms-reportes publica
+una sola vez y cada suscriptor recibe una copia en **su propia cola**, según el patrón de su
+binding. El productor no conoce a los suscriptores: agregar uno nuevo es declarar una cola y un
+binding, sin tocar ms-reportes.
+
+### Topología
+
+```
+   ms-reportes (productor)
+     ReporteService ──▶ ReporteEventPublisher ──▶ outbox (misma transacción)
+                                              │ OutboxRelay (publisher confirms)
+                                              ▼
+                        ┌──────────────────────────────────────┐
+                        │      reportes.events  (topic)         │
+                        └──────────────────────────────────────┘
+     binding: reporte.creado.*        binding: reporte.creado.poda   binding: reporte.#
+     binding: reporte.resuelto.*               │                           │
+                   │                            │                           │
+                   ▼                            ▼                           ▼
+       ┌───────────────────────┐   ┌───────────────────────┐   ┌──────────────────────────┐
+       │ areas.reportes.queue  │   │ cuadrilla.poda.queue  │   │ auditoria.reportes.queue │
+       │ (declara ms-areas)    │   │ (declara ms-reportes) │   │ (declara ms-reportes)    │
+       └───────────────────────┘   └───────────────────────┘   └──────────────────────────┘
+                   │                            │                           │
+                   ▼                            ▼                           ▼
+       ms-areas: creado → agrega       "[CUADRILLA PODA] Nuevo       "[AUDITORÍA] <routing key>
+       el pendiente; resuelto →        reporte #id en <área>"         reporte #id"
+       lo quita (idempotente)
+
+   Las 3 colas: durables, x-dead-letter-exchange = areas.mantenimiento.dlx,
+   x-dead-letter-routing-key = mantenimiento.dead → misma DLQ y mismo panel de Mensajería.
+```
+
+### Tabla de bindings
+
+| Cola | Binding(s) | Declara | Recibe | Qué hace |
+|---|---|---|---|---|
+| `areas.reportes.queue` | `reporte.creado.*` y `reporte.resuelto.*` | ms-areas | Reportes nuevos **y** resueltos, cualquier categoría | Agrega / quita el reporte de los pendientes del área |
+| `cuadrilla.poda.queue` | `reporte.creado.poda` | ms-reportes | Solo reportes nuevos de **poda** | Log `[CUADRILLA PODA]` |
+| `auditoria.reportes.queue` | `reporte.#` | ms-reportes | **Todo** evento de reportes | Log `[AUDITORÍA]` con la routing key |
+
+Una cola puede tener varios bindings: si un mensaje coincide con más de uno, la cola recibe
+**una sola** copia. Agregar un binding a una cola existente no cambia sus argumentos (no hay
+`PRECONDITION_FAILED`).
+
+| Routing key publicada | areas | cuadrilla poda | auditoría |
+|---|:---:|:---:|:---:|
+| `reporte.creado.poda` | ✅ | ✅ | ✅ |
+| `reporte.creado.basura` | ✅ | — | ✅ |
+| `reporte.resuelto.poda` | ✅ | — | ✅ |
+
+**Evento** (`ReporteEvent`, un record propio en `event/` de cada servicio): `reporteId`,
+`areaVerdeId`, `areaVerdeNombre`, `categoria`, `estado`, `ciudadanoEmail`, `ocurridoEn`.
+
+| Cuándo | Routing key | Ejemplo |
+|---|---|---|
+| Se crea un reporte | `reporte.creado.<categoría en minúscula>` | `reporte.creado.poda` |
+| Un reporte **pasa** a `RESUELTO` (listener de mantenimientos o `PATCH /api/reportes/{id}/estado`) | `reporte.resuelto.<categoría>` | `reporte.resuelto.basura` |
+
+- Se guarda en el **outbox** con el reporte y se publica tras el commit: si la transacción hace
+  rollback no sale nada, y si el broker está caído se envía al volver.
+- "Resuelto" se publica en la **transición**: si el mensaje de mantenimiento completado se
+  reentrega (el lote es idempotente), los reportes que ya estaban resueltos no se republican.
+- Log del productor: `[CONFIRM] Broker confirmó reporte.creado.poda (id outbox-reportes-12)`.
+- Cada servicio declara **sus** colas y bindings; ms-areas también declara (de forma idempotente)
+  el exchange y el DLX, para que su cola funcione aunque arranque antes que ms-reportes.
+- Los consumidores usan el converter JSON con `TypePrecedence.INFERRED`: ignoran el
+  `__TypeId__` del productor y deserializan a su propio `ReporteEvent`. ms-areas usa la misma
+  política de consumo que ms-reportes (3 intentos y luego DLQ, `prefetch: 10`).
+
+### `*` frente a `#`
+
+Una routing key de topic son **palabras separadas por puntos**. En el binding:
+
+| Comodín | Significa | Ejemplo | Coincide | No coincide |
+|---|---|---|---|---|
+| `*` | **exactamente una** palabra | `reporte.creado.*` | `reporte.creado.poda`, `reporte.creado.basura` | `reporte.creado`, `reporte.resuelto.poda` |
+| `#` | **cero o más** palabras | `reporte.#` | `reporte.creado.poda`, `reporte.resuelto.basura`, `reporte` | `reportes.creado.poda` |
+| (ninguno) | coincidencia exacta | `reporte.creado.poda` | solo `reporte.creado.poda` | `reporte.creado.basura` |
+
+Por eso ms-areas, con sus dos bindings de `*`, recibe los reportes nuevos y los resueltos de
+cualquier categoría (pero no, por ejemplo, un hipotético `reporte.archivado.poda`), la cuadrilla
+recibe solo los nuevos de **poda**, y la auditoría (`#`) recibe **todo**.
+
+### `reportesPendientes` por área
+
+ms-areas no guarda un número que se incrementa: guarda **qué** reportes están pendientes, en la
+tabla `reporte_pendiente` (`reporteId` **único** + `areaVerdeId`, entidad `ReportePendiente`).
+
+| Evento | Acción | Si ya estaba aplicado |
+|---|---|---|
+| `reporte.creado.*` | Inserta el registro | Lo ignora: `[PUB/SUB] Evento duplicado ignorado (reporte #id)` |
+| `reporte.resuelto.*` | Elimina el registro | Lo ignora: `[PUB/SUB] Resolución ignorada: el reporte #id no estaba pendiente` |
+
+- `AreaVerde.reportesPendientes` es un `@Formula`: el **conteo** de registros de esa área,
+  calculado al leer. Se expone en `GET /api/areas-verdes` (solo lectura) y el Panel Admin lo muestra
+  en la columna **Pendientes**. Como no es una columna, ningún `save()` del área puede pisarlo.
+- Log cuando cambia: `[PUB/SUB] areas.reportes.queue: área #1 ahora tiene 3 reportes pendientes`.
+- Si el área no existe, el evento se rechaza sin reencolar y termina en la DLQ del panel.
+- El conteo arranca vacío: los reportes de `data.sql` de ms-reportes no generaron eventos, así que
+  solo cuentan los creados mientras ms-areas está suscripto.
+
+### Entrega at-least-once y consumidores idempotentes
+
+RabbitMQ garantiza entrega **al menos una vez**, no exactamente una vez. Un mismo mensaje puede
+llegar dos veces, por ejemplo si el consumidor procesa el evento pero se cae antes de confirmarlo
+(ack): el broker lo reentrega. También lo reentregan los reintentos del listener, y un reproceso
+desde la DLQ.
+
+Por eso los consumidores tienen que ser **idempotentes**: aplicar el mismo evento dos veces deja el
+mismo resultado que aplicarlo una. Un contador `+1` no lo es (contaría doble). Un registro con
+clave única sí: insertar un reporte que ya está, o borrar uno que no está, no cambia nada. La
+restricción `UNIQUE` sobre `reporte_id` es la red de seguridad si dos entregas se cruzaran: la
+segunda falla al confirmar, se reintenta, y en el reintento el registro ya existe → se ignora.
+(Los otros consumidores también lo son: `cambiarEstadoLote` aplica un estado fijo, y la auditoría
+y la cuadrilla solo registran.)
+
+### Monitoreo y retención
+
+- Las 3 colas nuevas están en `mensajeria.monitor.colas-trabajo` (`ms-reportes/.../application.yml`):
+  aparecen en **Mensajería → Estado de colas** y generan alertas de acumulación o falta de
+  consumidores. `areas.reportes.queue` muestra 0 consumidores si ms-areas está apagado.
+- Están incluidas en el pattern de la política `retencion-trabajo` (24 h / 10000 mensajes). Si el
+  broker ya estaba levantado, ver [Aplicar un cambio de política sin recrear el contenedor](#aplicar-un-cambio-de-política-sin-recrear-el-contenedor).
+- Lo que falla en un suscriptor termina en `areas.mantenimiento.dlq` y se reprocesa desde el
+  panel: el reproceso vuelve a la cola de `x-death`, así que **solo** reintenta el suscriptor
+  que falló (los demás no reciben el evento dos veces).
+
+### Guion de demo
+
+Requisitos: `docker compose up -d`, ms-reportes, ms-areas y el frontend levantados **con este
+código** (si ya estaban corriendo, reinicialos: el exchange y las colas nuevas se declaran al
+conectarse). Tené a mano los logs de ambos servicios.
+
+1. **Reporte de Poda → reaccionan los 3 suscriptores.** Como Ciudadano, creá un reporte de
+   categoría **Poda** en un área.
+   - ms-reportes: `[CONFIRM] Broker confirmó reporte.creado.poda (id outbox-reportes-N)`,
+     `[CUADRILLA PODA] Nuevo reporte #N en <área>` y `[AUDITORÍA] reporte.creado.poda reporte #N`.
+   - ms-areas: `[PUB/SUB] areas.reportes.queue: área #X ahora tiene 1 reportes pendientes`.
+   - Panel Admin → tabla de áreas: la columna **Pendientes** de esa área sube.
+2. **Reporte de Basura → solo áreas y auditoría.** Creá otro reporte, categoría **Basura**.
+   - Aparecen `[AUDITORÍA] reporte.creado.basura ...` y el log de ms-areas.
+   - **No** aparece `[CUADRILLA PODA]` (su binding es exacto: `reporte.creado.poda`).
+3. **Resolver un reporte → auditoría y áreas.** Como Admin, programá un mantenimiento con el
+   reporte de Poda y marcalo **completado** (o cambiá su estado a `RESUELTO`).
+   - ms-reportes: `[CONFIRM] Broker confirmó reporte.resuelto.poda (id outbox-reportes-N)` y
+     `[AUDITORÍA] reporte.resuelto.poda reporte #N`.
+   - ms-areas (binding `reporte.resuelto.*`): `[PUB/SUB] areas.reportes.queue: área #X ahora tiene 1
+     reportes pendientes` y la columna **Pendientes** baja.
+   - La cuadrilla **no** reacciona (`reporte.creado.poda` no coincide con `resuelto`).
+4. **Evento duplicado (idempotencia).** En el panel de RabbitMQ → *Exchanges → reportes.events →
+   Publish message*: routing key `reporte.creado.basura`, propiedad `content_type` =
+   `application/json` y como payload el evento del reporte de Basura del paso 2 (mismos
+   `reporteId` y `areaVerdeId`), p. ej.
+   `{"reporteId":N,"areaVerdeId":X,"areaVerdeNombre":"...","categoria":"BASURA","estado":"PENDIENTE"}`.
+   - ms-areas: `[PUB/SUB] Evento duplicado ignorado (reporte #N)`; el conteo no cambia.
+5. Panel de RabbitMQ → *Exchanges → reportes.events → Bindings*: los 4 bindings (dos de ellos a
+   `areas.reportes.queue`).
+
+## Mensajería síncrona (Request/Reply)
+
+Al crear un reporte, ms-reportes necesita **esperar** la respuesta de ms-areas (¿existe el
+área?, ¿cómo se llama?) antes de guardar. Esa consulta, que antes era HTTP, ahora viaja por
+RabbitMQ con el patrón **Request/Reply (RPC)**: un mensaje de pedido y otro de respuesta,
+emparejados por `correlationId`.
+
+### Cómo funciona
+
+```
+  ms-reportes (cliente)                         RabbitMQ                          ms-areas (servidor)
+  ─────────────────────                         ────────                          ───────────────────
+  AreasRpcClient.obtenerArea(1)
+    convertSendAndReceiveAsType(...)
+    correlationId = d87f7138-…   (UUID propio)
+    replyTo       = amq.rabbitmq.reply-to  ──┐
+    expiration    = 3000 ms                  │
+                                             ▼
+                              areas.rpc.exchange (direct)
+                                  │ rk: area.consultar
+                                  ▼
+                              areas.consulta.queue (durable, SIN DLX) ─────▶ ConsultaAreaRpcServer
+                                                                              @RabbitListener que RETORNA
+                                                                              ConsultaAreaResponse
+                                                                                   │
+              ◀───── direct reply-to: la respuesta va directo al canal ─────────────┘
+                     del cliente, con el MISMO correlationId
+    ◀── respuesta en X ms  → AreaVerdeDto (id, nombre)
+    ◀── nada en 3000 ms   → null → ServicioNoDisponibleException → 503
+```
+
+- **Direct reply-to** (el mecanismo por defecto de Spring AMQP): `replyTo` es la pseudo-cola
+  `amq.rabbitmq.reply-to`; el broker entrega la respuesta directamente al canal del cliente, sin
+  crear una cola de respuesta por pedido.
+- **correlationId**: `AreasRpcClient` pone un UUID por pedido (`RabbitTemplate` con
+  `userCorrelationId=true`) y ms-areas lo registra, así que el mismo id aparece en los logs de
+  ambos servicios. Spring AMQP lo copia a la respuesta automáticamente.
+- **Timeout**: `spring.rabbitmq.template.reply-timeout: 3000ms`. Si no hay respuesta,
+  `convertSendAndReceive` devuelve `null` y el cliente lanza `ServicioNoDisponibleException`,
+  la misma excepción del cliente HTTP → **503**, el contrato de la API no cambia.
+- **Expiración por mensaje** = timeout: si nadie toma el pedido en 3 s, el broker lo descarta.
+  ms-areas nunca procesa consultas que el cliente ya abandonó (sin esto, al volver ms-areas
+  respondería pedidos viejos que nadie espera).
+- **Sin DLX en `areas.consulta.queue`**: en RPC los errores se **responden**. El servidor nunca
+  lanza excepciones al broker: un área inexistente responde `existe=false`, y un error interno
+  `errorInterno=true` con un `motivo`. Tampoco depende del JWT: es tráfico interno.
+
+**Contrato** (`ConsultaAreaRequest(areaVerdeId)` → `ConsultaAreaResponse`):
+
+| Respuesta de ms-areas | ms-reportes | HTTP |
+|---|---|---|
+| `existe=true`, `disponibleParaReportes=true` | Crea el reporte con el nombre recibido | 201 |
+| `existe=false` | `EntityNotFoundException` | 404 (igual que con HTTP) |
+| `errorInterno=true` | `ServicioNoDisponibleException` | 503 |
+| sin respuesta en 3 s / broker caído | `ServicioNoDisponibleException` | 503 |
+| `existe=true`, `disponibleParaReportes=false` | `AreaNoDisponibleException` | 409 |
+
+> La regla de validación es **la misma que con HTTP**: `GET /api/areas-verdes/{id}` devuelve el
+> área en cualquier estado, así que solo se rechaza un área **inexistente**; una `INACTIVA` o
+> `EN_MANTENIMIENTO` sigue aceptando reportes (`disponibleParaReportes = existe`). Si se quiere
+> endurecer, se cambia en `ConsultaAreaRpcServer.disponibilidad()` y el 409 ya está cableado.
+
+**Elegir el modo** (para comparar): `app.areas.consulta-modo` en `ms-reportes/.../application.yml`
+o la variable `AREAS_CONSULTA_MODO`: `rabbit` (por defecto) o `http`. Ambos implementan la
+interfaz `ValidadorArea`; `ValidadorAreaConfig` inyecta uno u otro en `ReporteService`. Al
+arrancar se registra cuál quedó: `[RPC] Validación de áreas al crear reportes: modo 'rabbit' ...`.
+
+`areas.consulta.queue` está en `mensajeria.monitor.colas-trabajo`: aparece en el panel de
+Mensajería y alerta si queda **sin consumidores** (ms-areas caído = las validaciones van a dar
+timeout).
+
+### Síncrono vs. asíncrono: cuándo usar cada uno
+
+| | Request/Reply (síncrono) | Eventos (asíncrono) |
+|---|---|---|
+| **Ejemplo en el proyecto** | Validar el área al crear un reporte | Programar/completar un mantenimiento; eventos de reportes |
+| **Acoplamiento temporal** | Alto: el servidor **tiene que estar arriba** en ese momento | Bajo: el consumidor puede estar caído; el mensaje espera en la cola durable |
+| **Latencia para el usuario** | La de la consulta (ms) y, si falla, hasta el timeout (3 s) | Respuesta inmediata; el efecto llega después (consistencia eventual) |
+| **Si el otro servicio cae** | El pedido falla rápido con 503 (y se descarta por expiración) | No se pierde nada: se procesa al volver (o va a la DLQ si falla) |
+| **Usarlo cuando…** | Se necesita la respuesta **para decidir ahora** (validar, consultar un dato) | Se avisa que **algo pasó** y no hace falta esperar el resultado |
+
+RPC sobre RabbitMQ frente a HTTP: mismo acoplamiento temporal (sigue siendo síncrono), pero no
+hace falta conocer la URL de ms-areas ni exponerla, los pedidos se reparten solos entre varias
+instancias de ms-areas que consuman la misma cola, y el broker descarta lo vencido. A cambio, el
+broker pasa a ser una dependencia más del camino síncrono.
+
+### Guion de demo
+
+Requisitos: `docker compose up -d`, ms-reportes y ms-areas **con este código** (si estaban
+corriendo, reinicialos: `areas.rpc.exchange` y `areas.consulta.queue` los declara ms-areas al
+conectarse) y el frontend. Tené a mano los logs de ambos servicios.
+
+1. **Crear un reporte → mismo `correlationId` en los dos servicios.** Como Ciudadano, creá un reporte.
+   - ms-reportes: `[RPC] Consulta área #1 → respuesta en 12 ms (correlationId d87f7138-…)`
+   - ms-areas: `[RPC] areas.consulta.queue respondió área #1 (existe=true, disponible=true) correlationId=d87f7138-…`
+   - El primer pedido tarda más (conexiones en frío); los siguientes, pocos ms.
+2. **ms-areas detenido → 503 tras 3 s.** Abrí el formulario de nuevo reporte y elegí el área
+   **antes** de detener ms-areas (la lista de áreas se carga desde ms-areas). Detené ms-areas y
+   enviá el formulario.
+   - La creación tarda ~3 s y responde **503**: "El servicio de áreas verdes no respondió a tiempo".
+   - ms-reportes: `[RPC] Timeout consultando área #1 tras 3000 ms`.
+   - Panel de RabbitMQ: el pedido estuvo en `areas.consulta.queue` y desapareció a los 3 s (expiró);
+     al volver ms-areas **no** lo procesa.
+   - Opcional: con `AREAS_CONSULTA_MODO=http` el mismo escenario también da 503 (por Resilience4j).
+3. **Contraste asíncrono: ms-reportes detenido → el mensaje espera.** Volvé a levantar ms-areas y
+   detené ms-reportes. Como Admin, **completá un mantenimiento** (lo atiende ms-areas).
+   - ms-areas responde enseguida: el mantenimiento queda `COMPLETADO` y el área `ACTIVA`.
+   - Panel de RabbitMQ: `reportes.mantenimiento.queue` y `notificaciones.completado.queue` muestran
+     1 mensaje cada una, **esperando**.
+   - Levantá ms-reportes: procesa los mensajes pendientes (`[RabbitMQ] reportes.mantenimiento.queue
+     recibió mantenimiento #N en estado COMPLETADO` y `[NOTIFICACIÓN] ...`) y los reportes pasan a `RESUELTO`.
+   - Conclusión: con Request/Reply, un servicio caído es un **error inmediato**; con eventos, es
+     solo una **demora**.
+
+### Prueba contra el broker real (opcional)
+
+`AreasRpcBrokerIT` usa el `AreasRpcClient` real contra RabbitMQ. No corre con `mvn test`:
+
+```bash
+# con ms-areas levantado: responde el área 1 y rechaza la 9999
+cd ms-reportes && mvn test -Dtest='AreasRpcBrokerIT#conMsAreas*' -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+# con ms-areas detenido: timeout y ServicioNoDisponibleException a los ~3 s
+cd ms-reportes && mvn test -Dtest='AreasRpcBrokerIT#sinMsAreas*' -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+Un test de integración del flujo completo **sin** broker no es viable: direct reply-to necesita un
+RabbitMQ real para devolver la respuesta. Sin broker, los tests unitarios cubren el servidor
+(`ConsultaAreaRpcServerTest`), el cliente (`AreasRpcClientTest`) y la elección del modo
+(`ValidadorAreaConfigTest`).
+
+## Ack del productor y Transactional Outbox
+
+Antes, ms-areas y ms-reportes publicaban sus eventos con un `@TransactionalEventListener(AFTER_COMMIT)`:
+si el broker estaba caído en ese instante, el cambio quedaba guardado y **el evento se perdía**.
+Ahora se combinan dos mecanismos para que ningún evento se pierda:
+
+- **Ack del productor** (publisher confirms + returns): el broker confirma cada publicación
+  (`ack`/`nack`) y devuelve (`return`) la que no llega a ninguna cola.
+- **Transactional Outbox**: el evento se guarda en una tabla `outbox_evento` **en la misma
+  transacción** que el cambio de datos, y un relay lo publica después hasta que el broker lo confirme.
+
+```
+  ms-areas / ms-reportes                                                       RabbitMQ
+  ┌───────────────────────── 1 transacción ─────────────────────────┐
+  │ MantenimientoService / ReporteService                            │
+  │   UPDATE mantenimiento/reporte ...                               │
+  │   INSERT outbox_evento (PENDIENTE, exchange, routingKey, JSON)   │
+  └────────────────────────────────┬─────────────────────────────────┘
+          commit ──▶ dispara el relay (envío inmediato)    + cada 2 s (red de seguridad)
+                                   ▼
+  OutboxRelay ── send(exchange, rk, mensaje, CorrelationData) ──────────▶ exchange ──▶ cola(s)
+       ▲                                                                     │
+       │◀── confirm ack ────────────────────────── llegó a ≥1 cola ──────────┤ → ENVIADO
+       │◀── return NO_ROUTE + ack ─────────────── ninguna cola coincide ─────┤ → intentos+1, backoff
+       │◀── confirm nack ─────────────────────── el broker lo rechazó ──────┤ → intentos+1, backoff
+       │    (nada en 5 s) ──────────────────────── timeout del confirm ─────┘ → intentos+1, backoff
+       │    sin conexión ───────────────────────── broker caído ───────────── → sigue PENDIENTE (sin contar intento)
+       └── tras 10 intentos ──▶ FALLIDO  ("[OUTBOX] Evento #id FALLIDO tras 10 intentos") → "Reintentar fallidos"
+```
+
+### Publisher confirms y returns
+
+En los `application.yml` de ambos servicios:
+
+```yaml
+spring:
+  rabbitmq:
+    publisher-confirm-type: correlated   # ack/nack por publicación, asociado a su CorrelationData
+    publisher-returns: true              # el broker devuelve lo que no se pudo enrutar…
+    template:
+      mandatory: true                    # …si se publica con mandatory
+```
+
+Cada publicación lleva un `CorrelationData` (id `outbox-areas-<id>` / `outbox-reportes-<id>`) y se registra:
+
+| Evento | Log |
+|---|---|
+| ack | `[CONFIRM] Broker confirmó mantenimiento.programado (id outbox-areas-12)` |
+| nack | `[CONFIRM] Broker RECHAZÓ <routing key> (id ...): <causa>` |
+| return | `[RETURN] Mensaje no enrutable areas.mantenimiento.exchange/mantenimiento.programado: NO_ROUTE` |
+
+Un ack **solo** no alcanza: con `mandatory`, RabbitMQ manda el `return` y **después** el `ack` de
+un mensaje que no llegó a ninguna cola. El relay marca ENVIADO solo con ack **y sin return**.
+
+**Request/Reply no se ve afectado** (verificado contra el broker): el pedido RPC no lleva
+`CorrelationData` (sus confirms se ignoran) y las respuestas de ms-areas las publica el listener
+por direct reply-to sin `mandatory`. El reproceso de la DLQ, que publica por el canal crudo con
+`waitForConfirmsOrDie`, también sigue funcionando con los canales en modo confirm.
+
+### Outbox
+
+`OutboxEvento` (`outbox_evento`, una tabla por servicio): `id`, `exchange`, `routingKey`,
+`payload` (JSON), `estado` (`PENDIENTE` / `ENVIADO` / `FALLIDO`), `intentos`, `ultimoError`,
+`creadoEn`, `enviadoEn`, más `tipo` (para el header `__TypeId__`), `agregado` y `proximoIntentoEn`.
+
+| Servicio | Eventos que pasan por el outbox | Agregado |
+|---|---|---|
+| ms-areas | `mantenimiento.programado`, `mantenimiento.completado` | `mantenimiento:<id>` |
+| ms-reportes | `reporte.creado.<cat>`, `reporte.resuelto.<cat>` | `reporte:<id>` |
+
+- **Misma transacción**: `OutboxService.registrar` es `@Transactional(propagation = MANDATORY)`,
+  así que solo puede llamarse dentro de la transacción del caso de uso. Rollback = sin evento.
+- **Envío inmediato**: al confirmar la transacción se dispara el relay en segundo plano, así que
+  en el caso normal el evento sale en milisegundos (medido: ~0,3 s). El ciclo cada
+  `outbox.intervalo-ms` (2 s) es la red de seguridad.
+- **ENVIADO solo con confirm ack sin return**. Ante nack, return o timeout (5 s): `intentos+1`,
+  `ultimoError` y **backoff** (2 s, 4 s, 8 s… hasta 60 s, para que 10 intentos cubran ~6 min y no
+  20 s). Tras `outbox.max-intentos` (10) pasa a **FALLIDO**.
+- **Broker caído**: no cuenta como intento (el problema no es del evento). Se registra **una vez**
+  `[OUTBOX] Broker no disponible …` y, al volver, `[OUTBOX] Conexión con el broker restablecida`.
+- **Orden**: en orden de creación, y **por agregado**: un evento no sale mientras haya uno anterior
+  del mismo agregado sin enviar (en backoff o FALLIDO). Así un `mantenimiento.completado` nunca
+  adelanta a su `programado` (si lo hiciera, ms-reportes dejaría los reportes `EN_MANTENIMIENTO`).
+  Los eventos de otros agregados no se bloquean.
+- **Limpieza**: los ENVIADO con más de `outbox.retencion-enviados-dias` (7) se borran cada hora.
+- El mensaje lleva `messageId = outbox-<servicio>-<id>`, **estable entre reintentos**: un
+  consumidor puede usarlo para descartar duplicados.
+
+Configuración (`outbox.*` en ambos `application.yml`): `intervalo-ms`, `timeout-confirm-ms`,
+`max-intentos`, `backoff-maximo-ms`, `retencion-enviados-dias`, `alerta-pendientes-ms`.
+
+### Garantía: al menos una vez — ¿quién tolera duplicados?
+
+El outbox garantiza entrega **al menos una vez**: si el ack se pierde (p. ej. timeout del confirm
+con el mensaje ya entregado), el evento se reenvía. Revisión de cada consumidor:
+
+| Consumidor | Cola | ¿Tolera un duplicado? |
+|---|---|---|
+| `MantenimientoEventListener.actualizarReportes` (ms-reportes) | `reportes.mantenimiento.queue` | **Sí**: aplica un estado fijo; "resuelto" solo se republica en la transición. Gracias al orden por agregado, un duplicado de `programado` nunca llega después de su `completado` |
+| `ReporteEventListener` (ms-areas) | `areas.reportes.queue` | **Sí**: `reporteId` único en `reporte_pendiente` |
+| `MantenimientoEventListener.notificarCiudadanos` (ms-reportes) | `notificaciones.completado.queue` | **No**: un duplicado repite la notificación (hoy es un log; con un envío real de email sería un aviso doble). Mitigación: guardar los `messageId` ya procesados |
+| Cuadrilla de poda (ms-reportes) | `cuadrilla.poda.queue` | **No estrictamente**: repite el aviso a la cuadrilla (log) |
+| Auditoría (ms-reportes) | `auditoria.reportes.queue` | Registra la línea dos veces; para auditoría es aceptable (el `messageId` permite distinguirlas) |
+
+### Visibilidad y alertas
+
+- `GET /api/admin/outbox` en **cada** servicio (rol Admin): conteo por estado, `pendientesAntiguos`,
+  los PENDIENTE/FALLIDO (hasta 50) y los últimos 20 eventos.
+  `POST /api/admin/outbox/reintentar-fallidos`: vuelve los FALLIDO a PENDIENTE.
+- Panel Admin → **Mensajería → Outbox**: conteos de ambos servicios, tabla de pendientes y fallidos
+  (routing key, agregado, intentos, último error) y botón **Reintentar fallidos**. Un servicio que
+  no responde aparece como "no disponible".
+- Alerta `[ALERTA] Outbox con N eventos pendientes hace más de 1 minuto` (y su `[RECUPERADO]`):
+  en ms-reportes la registra `MensajeriaMonitor` (también con el broker caído, que es justo cuando
+  se acumula); en ms-areas, `OutboxMonitor` (cada servicio vigila su propia base).
+
+### Guion de demo
+
+Requisitos: ms-areas, ms-reportes y el frontend **con este código**, sesión de Admin y el panel
+**Mensajería** abierto.
+
+1. **Broker caído → nada se pierde.**
+   ```bash
+   docker compose stop rabbitmq
+   ```
+   Programá un mantenimiento desde el Panel Admin.
+   - Se guarda **sin error** (el usuario no se entera de que el broker está caído).
+   - ms-areas: `[OUTBOX] Evento #N registrado: mantenimiento.programado (mantenimiento:M)` y una
+     sola vez `[OUTBOX] Broker no disponible (...); los eventos quedan PENDIENTE ...`.
+   - Panel → **Outbox**: `ms-areas · Pendientes 1` y el evento en la tabla. (El panel de colas
+     muestra "No hay conexión con RabbitMQ".) Si pasa más de 1 minuto: `[ALERTA] Outbox con 1
+     eventos pendientes hace más de 1 minuto`.
+2. **Broker de vuelta → se envía solo.**
+   ```bash
+   docker compose start rabbitmq
+   ```
+   En segundos (ciclo de 2 s, una vez que el broker acepta conexiones):
+   - ms-areas: `[OUTBOX] Conexión con el broker restablecida`, `[CONFIRM] Broker confirmó
+     mantenimiento.programado (id outbox-areas-N)` y `[OUTBOX] Evento #N ENVIADO`.
+   - ms-reportes: `[RabbitMQ] reportes.mantenimiento.queue recibió mantenimiento #M en estado PROGRAMADO`.
+   - **Actualizar** en el panel: Outbox en 0 pendientes.
+3. **Return → sigue PENDIENTE hasta que haya a dónde enviarlo.**
+   - En http://localhost:15672 → *Queues → reportes.mantenimiento.queue → Bindings*: **Unbind** el
+     binding `areas.mantenimiento.exchange` / `mantenimiento.programado`.
+   - Programá un mantenimiento (en otra área).
+   - ms-areas: `[RETURN] Mensaje no enrutable areas.mantenimiento.exchange/mantenimiento.programado: NO_ROUTE`
+     y `[OUTBOX] Evento #N sin confirmar (return 312 NO_ROUTE ...); intento 1/10, se reintenta en 2 s`;
+     los reintentos siguen con backoff (2 s, 4 s, 8 s…). En el panel, el evento sigue PENDIENTE con el error.
+   - Reiniciá ms-reportes: al arrancar vuelve a declarar el binding y en el siguiente reintento:
+     `[CONFIRM] Broker confirmó mantenimiento.programado` → ENVIADO, y ms-reportes lo procesa.
+   - (Sin `mandatory`, ese mensaje se habría **descartado en silencio** con un ack normal.)
+
+### Prueba contra el broker real (opcional)
+
+Los tres escenarios están automatizados en `OutboxBrokerIT` (ms-areas, sin listeners; programa
+mantenimientos sin reportes, así que no altera datos de otros servicios en marcha):
+
+```bash
+cd ms-areas && mvn test -Dtest='OutboxBrokerIT#conBroker*' -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+cd ms-areas && mvn test -Dtest='OutboxBrokerIT#returnSinBinding*' -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+# con el broker detenido; arrancarlo cuando el test lo indique:
+cd ms-areas && mvn test -Dtest='OutboxBrokerIT#brokerCaido*' -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+`DlqConfirmsBrokerIT` (ms-reportes) verifica el reproceso de la DLQ con los canales en modo confirm.
+
+### Limitaciones
+
+- Con **varias instancias** del mismo servicio, dos relays podrían leer el mismo PENDIENTE y
+  publicarlo dos veces (el resultado sigue siendo "al menos una vez"). Para evitarlo habría que
+  tomar los eventos con `SELECT … FOR UPDATE SKIP LOCKED` o designar un único relay.
+- Un evento **FALLIDO bloquea** los siguientes de su agregado hasta que se lo reintente (a propósito,
+  para no desordenarlos). Por eso el panel lo muestra y existe "Reintentar fallidos".
+
 ## Despliegue en la nube
 
 Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
@@ -337,7 +1140,7 @@ Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
 ## Tests
 
 ```bash
-cd ms-reportes && mvn test   # JUnit: 401/403/200 + lógica de reportes
-cd ms-areas    && mvn test   # JUnit: reglas de mantenimiento + llamada cross-service
+cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor + Pub/Sub + cliente RPC + outbox
+cd ms-areas    && mvn test   # JUnit: mantenimientos + outbox/relay/confirms + suscriptor Pub/Sub + servidor RPC
 cd frontend    && npm test   # Karma/Jasmine
 ```

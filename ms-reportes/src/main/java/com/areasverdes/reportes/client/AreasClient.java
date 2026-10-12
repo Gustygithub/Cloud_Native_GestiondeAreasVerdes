@@ -16,12 +16,15 @@ import org.springframework.web.client.RestClient;
  * (que ms-reportes guarda como snapshot en el reporte). Reenvía el JWT del usuario para
  * que ms-areas también autentique la llamada.
  *
+ * Es la implementación "http" de ValidadorArea (app.areas.consulta-modo=http); por defecto se usa
+ * AreasRpcClient (Request/Reply sobre RabbitMQ).
+ *
  * Resiliencia (config en application.yml, instancia "ms-areas"):
  *  - @Retry: reintenta ante fallos transitorios (no ante 404/EntityNotFound).
  *  - @CircuitBreaker: si ms-areas está caído, abre el circuito y falla rápido → 503.
  */
 @Component
-public class AreasClient {
+public class AreasClient implements ValidadorArea {
 
     private final RestClient areasRestClient;
 
@@ -29,6 +32,7 @@ public class AreasClient {
         this.areasRestClient = areasRestClient;
     }
 
+    @Override
     @Retry(name = "ms-areas")
     @CircuitBreaker(name = "ms-areas", fallbackMethod = "fallbackObtenerArea")
     public AreaVerdeDto obtenerArea(Long areaVerdeId) {

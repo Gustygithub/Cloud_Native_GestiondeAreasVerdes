@@ -2,7 +2,7 @@
   <header class="page-head">
     <div>
       <h1>Panel de administración</h1>
-      <p class="muted">Métricas, áreas verdes y mantenimientos de la comuna.</p>
+      <p class="muted">Métricas, áreas verdes, mantenimientos y mensajería de la comuna.</p>
     </div>
   </header>
 
@@ -53,7 +53,7 @@
       <div class="table-wrap">
         <table class="data">
           <thead>
-            <tr><th>Nombre</th><th>Ubicación</th><th>Tipo</th><th>Estado</th><th></th></tr>
+            <tr><th>Nombre</th><th>Ubicación</th><th>Tipo</th><th>Estado</th><th class="col-num" title="Reportes pendientes">Pendientes</th><th></th></tr>
           </thead>
           <tbody>
             @for (area of areasVerdes; track area.id) {
@@ -62,6 +62,10 @@
                 <td class="muted">{{ area.ubicacion }}</td>
                 <td>{{ area.tipo }}</td>
                 <td><span class="badge" [ngClass]="claseBadge(area.estado)">{{ etiquetaArea(area.estado) }}</span></td>
+                <td class="col-num">
+                  <span class="pendientes" [class.hay]="(area.reportesPendientes ?? 0) > 0"
+                        [title]="(area.reportesPendientes ?? 0) + ' reportes pendientes'">{{ area.reportesPendientes ?? 0 }}</span>
+                </td>
                 <td>
                   @if (area.estado === 'INACTIVA') {
                     <button class="btn btn-ghost btn-sm" (click)="habilitarArea(area)">Habilitar</button>
@@ -71,7 +75,7 @@
                 </td>
               </tr>
             } @empty {
-              <tr><td class="empty" colspan="5">No hay áreas verdes registradas.</td></tr>
+              <tr><td class="empty" colspan="6">No hay áreas verdes registradas.</td></tr>
             }
           </tbody>
         </table>
@@ -163,4 +167,7 @@
       </table>
     </div>
   </div>
+
+  <!-- ===== Mensajería (RabbitMQ) ===== -->
+  <app-mensajeria-panel></app-mensajeria-panel>
 </section>

@@ -7,6 +7,8 @@ export interface AreaVerde {
   ubicacion: string;
   tipo: TipoAreaVerde;
   estado: EstadoAreaVerde;
+  /** Reportes nuevos recibidos por evento Pub/Sub (reporte.creado.*). Solo lectura. */
+  reportesPendientes?: number;
 }
 
 export type CategoriaReporte = 'BASURA' | 'PODA' | 'ILUMINACION' | 'JUEGOS_DANADOS' | 'OTRO';

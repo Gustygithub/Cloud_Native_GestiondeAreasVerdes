@@ -1,13 +1,16 @@
 package com.areasverdes.reportes.controller;
 
 import com.areasverdes.reportes.client.ServicioNoDisponibleException;
+import com.areasverdes.reportes.rpc.AreaNoDisponibleException;
 import com.areasverdes.reportes.service.ReporteNotFoundException;
 import jakarta.persistence.EntityNotFoundException;
+import org.springframework.amqp.AmqpException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.Map;
@@ -25,6 +28,24 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ServicioNoDisponibleException.class)
     public ResponseEntity<Map<String, Object>> servicioNoDisponible(ServicioNoDisponibleException ex) {
         return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    /** El área existe pero no admite reportes (validación por RPC). */
+    @ExceptionHandler(AreaNoDisponibleException.class)
+    public ResponseEntity<Map<String, Object>> areaNoDisponible(AreaNoDisponibleException ex) {
+        return errorResponse(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    /** Broker RabbitMQ caído o inaccesible (endpoints de administración de mensajería). */
+    @ExceptionHandler(AmqpException.class)
+    public ResponseEntity<Map<String, Object>> brokerNoDisponible(AmqpException ex) {
+        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "El broker RabbitMQ no está disponible: " + ex.getMessage());
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<Map<String, Object>> responseStatus(ResponseStatusException ex) {
+        HttpStatus status = HttpStatus.valueOf(ex.getStatusCode().value());
+        return errorResponse(status, ex.getReason() != null ? ex.getReason() : status.getReasonPhrase());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

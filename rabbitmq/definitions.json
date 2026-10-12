@@ -1,0 +1,47 @@
+{
+  "users": [
+    {
+      "name": "guest",
+      "password_hash": "NYyxBoEsPoLTfpK/H+hZapwxkih86A49Y3Gi1BevuYBCjDVa",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ["administrator"],
+      "limits": {}
+    }
+  ],
+  "vhosts": [
+    { "name": "/" }
+  ],
+  "permissions": [
+    {
+      "user": "guest",
+      "vhost": "/",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "policies": [
+    {
+      "vhost": "/",
+      "name": "retencion-dlq",
+      "pattern": "^areas\\.mantenimiento\\.dlq$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "message-ttl": 604800000,
+        "max-length": 1000
+      }
+    },
+    {
+      "vhost": "/",
+      "name": "retencion-trabajo",
+      "pattern": "^(reportes\\.mantenimiento|notificaciones\\.completado|areas\\.reportes|cuadrilla\\.poda|auditoria\\.reportes)\\.queue$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "message-ttl": 86400000,
+        "max-length": 10000
+      }
+    }
+  ]
+}

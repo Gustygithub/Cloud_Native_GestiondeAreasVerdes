@@ -49,6 +49,12 @@
             <artifactId>spring-boot-starter-aop</artifactId>
         </dependency>
 
+        <!-- Mensajería asíncrona con RabbitMQ (eventos de mantenimiento). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+
         <!-- Resiliencia para la llamada saliente a ms-areas (retry + circuit breaker). -->
         <dependency>
             <groupId>io.github.resilience4j</groupId>

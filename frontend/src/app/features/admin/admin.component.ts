@@ -4,12 +4,13 @@ import { FormsModule } from '@angular/forms';
 import { AreaVerdeService } from '../../core/services/area-verde.service';
 import { MantenimientoService } from '../../core/services/mantenimiento.service';
 import { ReporteService } from '../../core/services/reporte.service';
+import { MensajeriaPanelComponent } from './mensajeria-panel/mensajeria-panel.component';
 import { AreaVerde, CategoriaReporte, EstadoMantenimiento, EstadoReporte, MantenimientoResponse, ReporteResponse, TipoAreaVerde } from '../../core/models/reporte.model';
 
 @Component({
   selector: 'app-admin',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, MensajeriaPanelComponent],
   templateUrl: './admin.component.html',
   styleUrl: './admin.component.scss'
 })

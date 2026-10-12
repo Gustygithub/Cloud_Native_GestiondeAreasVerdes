@@ -16,6 +16,10 @@ import java.util.List;
  * reportes asociados a un mantenimiento (al programarlo o completarlo). El endpoint
  * destino es idempotente, por lo que reintentar es seguro.
  *
+ * NOTA: el flujo de mantenimientos (programar/completar) YA NO usa este cliente: ahora
+ * publica eventos asíncronos en RabbitMQ (ver {@code event.MantenimientoEventPublisher}).
+ * Se conserva como referencia del enfoque síncrono y por si se necesita una llamada directa.
+ *
  * Resiliencia (config en application.yml, instancia "ms-reportes"):
  *  - @Retry: reintenta ante fallos transitorios (timeouts, 5xx).
  *  - @CircuitBreaker: si ms-reportes está caído, abre el circuito y falla rápido → 503.

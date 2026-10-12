@@ -1,6 +1,8 @@
 package com.areasverdes.areas.entity;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
+import org.hibernate.annotations.Formula;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
@@ -29,6 +31,15 @@ public class AreaVerde {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private EstadoAreaVerde estado = EstadoAreaVerde.ACTIVA;
+
+    /**
+     * Reportes pendientes del área: se CALCULA al leer (conteo de ReportePendiente), no se guarda.
+     * Como no es una columna, ningún save() de la entidad puede pisarlo con un valor viejo.
+     * La API lo expone pero no deja escribirlo.
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @Formula("(select count(*) from reporte_pendiente rp where rp.area_verde_id = id)")
+    private int reportesPendientes;
 
     public AreaVerde() {
     }
@@ -77,5 +88,9 @@ public class AreaVerde {
 
     public void setEstado(EstadoAreaVerde estado) {
         this.estado = estado;
+    }
+
+    public int getReportesPendientes() {
+        return reportesPendientes;
     }
 }

@@ -1,13 +1,15 @@
 package com.areasverdes.areas.service;
 
-import com.areasverdes.areas.client.ReportesClient;
 import com.areasverdes.areas.dto.MantenimientoRequest;
 import com.areasverdes.areas.entity.*;
+import com.areasverdes.areas.event.MantenimientoEvent;
+import com.areasverdes.areas.event.MantenimientoEventPublisher;
 import com.areasverdes.areas.repository.AreaVerdeRepository;
 import com.areasverdes.areas.repository.MantenimientoRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -19,7 +21,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -31,7 +33,7 @@ class MantenimientoServiceTest {
     @Mock
     private AreaVerdeRepository areaVerdeRepository;
     @Mock
-    private ReportesClient reportesClient;
+    private MantenimientoEventPublisher eventPublisher;
 
     @InjectMocks
     private MantenimientoService mantenimientoService;
@@ -58,8 +60,49 @@ class MantenimientoServiceTest {
 
         assertThat(mantenimiento.getReporteIds()).containsExactly(10L);
         assertThat(areaVerde.getEstado()).isEqualTo(EstadoAreaVerde.EN_MANTENIMIENTO);
-        // Se llamó a ms-reportes para poner esos reportes EN_MANTENIMIENTO.
-        verify(reportesClient).cambiarEstadoLote(eq(List.of(10L)), eq("EN_MANTENIMIENTO"), any());
+
+        // Se registra el evento "programado" (se publicará en RabbitMQ tras el commit).
+        MantenimientoEvent evento = capturarEvento();
+        assertThat(evento.areaVerdeId()).isEqualTo(1L);
+        assertThat(evento.reporteIds()).containsExactly(10L);
+        assertThat(evento.estado()).isEqualTo("PROGRAMADO");
+        assertThat(evento.ocurridoEn()).isNotNull();
+        assertThat(evento.routingKey()).isEqualTo("mantenimiento.programado");
+    }
+
+    @Test
+    void completarMantenimientoReactivaElAreaYPublicaEventoCompletado() {
+        areaVerde.setEstado(EstadoAreaVerde.EN_MANTENIMIENTO);
+        Mantenimiento mantenimiento = new Mantenimiento();
+        mantenimiento.setId(5L);
+        mantenimiento.setAreaVerde(areaVerde);
+        mantenimiento.setReporteIds(List.of(10L, 11L));
+        when(mantenimientoRepository.findById(5L)).thenReturn(Optional.of(mantenimiento));
+        when(mantenimientoRepository.save(any(Mantenimiento.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Mantenimiento resultado = mantenimientoService.actualizarEstado(5L, EstadoMantenimiento.COMPLETADO);
+
+        assertThat(resultado.getEstado()).isEqualTo(EstadoMantenimiento.COMPLETADO);
+        assertThat(areaVerde.getEstado()).isEqualTo(EstadoAreaVerde.ACTIVA);
+
+        MantenimientoEvent evento = capturarEvento();
+        assertThat(evento.mantenimientoId()).isEqualTo(5L);
+        assertThat(evento.reporteIds()).containsExactly(10L, 11L);
+        assertThat(evento.estado()).isEqualTo("COMPLETADO");
+        assertThat(evento.routingKey()).isEqualTo("mantenimiento.completado");
+    }
+
+    @Test
+    void pasarAEnCursoNoPublicaEventos() {
+        Mantenimiento mantenimiento = new Mantenimiento();
+        mantenimiento.setId(5L);
+        mantenimiento.setAreaVerde(areaVerde);
+        when(mantenimientoRepository.findById(5L)).thenReturn(Optional.of(mantenimiento));
+        when(mantenimientoRepository.save(any(Mantenimiento.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mantenimientoService.actualizarEstado(5L, EstadoMantenimiento.EN_CURSO);
+
+        verify(eventPublisher, never()).publicar(any());
     }
 
     @Test
@@ -74,5 +117,12 @@ class MantenimientoServiceTest {
 
         assertThatThrownBy(() -> mantenimientoService.programarMantenimiento(request))
                 .isInstanceOf(AreaEnMantenimientoException.class);
+        verify(eventPublisher, never()).publicar(any());
+    }
+
+    private MantenimientoEvent capturarEvento() {
+        ArgumentCaptor<MantenimientoEvent> captor = ArgumentCaptor.forClass(MantenimientoEvent.class);
+        verify(eventPublisher).publicar(captor.capture());
+        return captor.getValue();
     }
 }

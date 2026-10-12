@@ -1,0 +1,158 @@
+<div class="card mensajeria">
+  <div class="cabecera">
+    <h2 class="card-title">📨 Mensajería</h2>
+    <div class="acciones">
+      @if (simulacionDisponible) {
+        <label class="switch" [class.on]="simulacionActiva" title="Solo perfil local del backend">
+          <input type="checkbox" [checked]="simulacionActiva" (change)="toggleSimulacion()" />
+          <span class="pista"><span class="perilla"></span></span>
+          <span>Simular falla</span>
+        </label>
+      }
+      <label class="switch switch-auto" [class.on]="autoActualizar" title="Refresca colas, DLQ y Outbox cada 5 s">
+        <input type="checkbox" [checked]="autoActualizar" (change)="toggleAutoActualizar()" />
+        <span class="pista"><span class="perilla"></span></span>
+        <span>Auto-actualizar</span>
+      </label>
+      <button class="btn btn-ghost btn-sm" (click)="actualizar()" [disabled]="cargando">
+        {{ cargando ? 'Actualizando…' : 'Actualizar' }}
+      </button>
+    </div>
+  </div>
+
+  @if (error) {
+    <div class="alert">⚠️ {{ error }}</div>
+  }
+  @if (errorCarga) {
+    <div class="alert">⚠️ {{ errorCarga }}</div>
+  }
+  @if (info) {
+    <div class="aviso">ℹ️ {{ info }}</div>
+  }
+
+  <!-- ===== Alertas activas ===== -->
+  @if (estado && !estado.brokerDisponible) {
+    <div class="alert">🔌 No hay conexión con RabbitMQ.</div>
+  }
+  @for (alerta of estado?.alertas ?? []; track alerta) {
+    <div class="alert alerta-activa">🚨 {{ alerta }}</div>
+  }
+
+  <!-- ===== Estado de colas ===== -->
+  <h3 class="sub">Estado de colas</h3>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>Cola</th><th>Tipo</th><th>Mensajes</th><th>Consumidores</th></tr>
+      </thead>
+      <tbody>
+        @for (cola of colasTrabajo; track cola.nombre) {
+          <tr [class.fila-alerta]="tieneAlerta(cola)">
+            <td><code>{{ cola.nombre }}</code>@if (!cola.existe) { <span class="muted"> (no declarada)</span> }</td>
+            <td><span class="badge" [ngClass]="cola.tipo === 'dlq' ? 'badge-dlq' : 'badge-trabajo'">{{ cola.tipo === 'dlq' ? 'DLQ' : 'Trabajo' }}</span></td>
+            <td><strong>{{ cola.mensajes }}</strong></td>
+            <td>{{ cola.consumidores }}</td>
+          </tr>
+        } @empty {
+          <tr><td class="empty" colspan="4">Sin datos de colas.</td></tr>
+        }
+      </tbody>
+    </table>
+  </div>
+  @if (estado?.revisadoEn) {
+    <p class="muted nota">Revisado: {{ estado?.revisadoEn | date:'dd/MM/yyyy HH:mm:ss' }}</p>
+  }
+
+  <!-- ===== DLQ ===== -->
+  <div class="cabecera sub-cabecera">
+    <h3 class="sub">Mensajes fallidos (DLQ) <span class="muted">· {{ cantidadDlq }}</span></h3>
+    <div class="acciones">
+      <button class="btn btn-primary btn-sm" (click)="reprocesarTodos()" [disabled]="ocupado || !hayMensajesDlq">Reprocesar todos</button>
+      <button class="btn btn-outline btn-sm btn-peligro" (click)="purgar()" [disabled]="ocupado || !hayMensajesDlq">Purgar</button>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>Origen</th><th>Motivo</th><th>Intentos</th><th>Fecha</th><th>Mensaje</th></tr>
+      </thead>
+      <tbody>
+        @for (m of mensajesDlq; track $index) {
+          <tr>
+            <td>
+              <code>{{ origen(m) }}</code>
+              @if (m.routingKeyOriginal) { <div class="muted rk">{{ m.routingKeyOriginal }}</div> }
+            </td>
+            <td><span class="badge" [ngClass]="claseMotivo(m)">{{ motivo(m) }}</span></td>
+            <td title="Veces que el mensaje llegó a la DLQ (x-death count)">{{ intentos(m) }}</td>
+            <td class="muted">{{ fecha(m) ? (fecha(m) | date:'dd/MM/yyyy HH:mm:ss') : '—' }}</td>
+            <td class="resumen">{{ resumen(m) }}</td>
+          </tr>
+        } @empty {
+          <tr><td class="empty" colspan="5">✅ La DLQ está vacía.</td></tr>
+        }
+      </tbody>
+    </table>
+  </div>
+  @if (cantidadDlq > mensajesDlq.length) {
+    <p class="muted nota">Se muestran los primeros {{ mensajesDlq.length }} de {{ cantidadDlq }}.</p>
+  }
+
+  <!-- ===== Outbox (eventos esperando el confirm del broker) ===== -->
+  <div class="cabecera sub-cabecera">
+    <h3 class="sub">Outbox <span class="muted">· eventos guardados y su confirmación por el broker</span></h3>
+    <div class="acciones">
+      <button class="btn btn-ghost btn-sm" (click)="actualizarOutbox()" [disabled]="cargandoOutbox">
+        {{ cargandoOutbox ? 'Actualizando…' : 'Actualizar' }}
+      </button>
+      <button class="btn btn-outline btn-sm" (click)="reintentarFallidosOutbox()" [disabled]="ocupado || totalFallidosOutbox === 0">
+        Reintentar fallidos
+      </button>
+    </div>
+  </div>
+  <p class="muted nota ultima">
+    Última actualización: {{ ultimaActualizacionOutbox ? (ultimaActualizacionOutbox | date:'HH:mm:ss') : '—' }}
+    @if (autoActualizar) { <span>· se actualiza cada 5 s</span> }
+  </p>
+  <div class="outbox-resumen">
+    @for (o of outboxes; track o.servicio) {
+      <div class="outbox-servicio">
+        <strong>{{ o.servicio }}</strong>
+        @if (o.resumen; as r) {
+          <span class="badge badge-pendiente-ob">Pendientes {{ r.conteo.PENDIENTE }}</span>
+          <span class="badge badge-fallido-ob">Fallidos {{ r.conteo.FALLIDO }}</span>
+          <span class="badge badge-enviado-ob">Enviados {{ r.conteo.ENVIADO }}</span>
+        } @else {
+          <span class="muted">no disponible</span>
+        }
+      </div>
+    }
+  </div>
+  @if (eventosOutbox.length === 0 && enviadosRecientes.length > 0) {
+    <p class="muted nota sin-pendientes">✅ Sin pendientes ni fallidos. Últimos enviados:</p>
+  }
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>Servicio</th><th>#</th><th>Routing key</th><th>Agregado</th><th>Estado</th><th>Intentos</th><th>Último error</th><th>Creado</th><th>Enviado</th></tr>
+      </thead>
+      <tbody>
+        @for (e of filasOutbox; track e.servicio + e.id) {
+          <tr [class.fila-enviada]="e.estado === 'ENVIADO'">
+            <td class="muted">{{ e.servicio }}</td>
+            <td class="muted">{{ e.id }}</td>
+            <td><code>{{ e.routingKey }}</code></td>
+            <td class="muted">{{ e.agregado }}</td>
+            <td><span class="badge" [ngClass]="claseEstadoOutbox(e)">{{ e.estado }}</span></td>
+            <td>{{ e.intentos }}</td>
+            <td class="resumen">{{ e.ultimoError || '—' }}</td>
+            <td class="muted">{{ e.creadoEn | date:'dd/MM/yyyy HH:mm:ss' }}</td>
+            <td class="muted">{{ e.enviadoEn ? (e.enviadoEn | date:'HH:mm:ss') : '—' }}</td>
+          </tr>
+        } @empty {
+          <tr><td class="empty" colspan="9">Sin eventos recientes</td></tr>
+        }
+      </tbody>
+    </table>
+  </div>
+</div>

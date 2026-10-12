@@ -1,8 +1,9 @@
 package com.areasverdes.areas.service;
 
-import com.areasverdes.areas.client.ReportesClient;
 import com.areasverdes.areas.dto.MantenimientoRequest;
 import com.areasverdes.areas.entity.*;
+import com.areasverdes.areas.event.MantenimientoEvent;
+import com.areasverdes.areas.event.MantenimientoEventPublisher;
 import com.areasverdes.areas.repository.AreaVerdeRepository;
 import com.areasverdes.areas.repository.MantenimientoRepository;
 import jakarta.persistence.EntityNotFoundException;
@@ -16,24 +17,24 @@ public class MantenimientoService {
 
     private final MantenimientoRepository mantenimientoRepository;
     private final AreaVerdeRepository areaVerdeRepository;
-    private final ReportesClient reportesClient;
+    private final MantenimientoEventPublisher eventPublisher;
 
     public MantenimientoService(MantenimientoRepository mantenimientoRepository,
                                  AreaVerdeRepository areaVerdeRepository,
-                                 ReportesClient reportesClient) {
+                                 MantenimientoEventPublisher eventPublisher) {
         this.mantenimientoRepository = mantenimientoRepository;
         this.areaVerdeRepository = areaVerdeRepository;
-        this.reportesClient = reportesClient;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
-     * Programa un mantenimiento y marca los reportes asociados como EN_MANTENIMIENTO
-     * (esos reportes viven en ms-reportes → llamada resiliente).
+     * Programa un mantenimiento y avisa (de forma asíncrona) que sus reportes deben pasar
+     * a EN_MANTENIMIENTO.
      *
-     * Consistencia: todo corre dentro de una transacción. Se guardan primero los cambios
-     * locales (mantenimiento + área) y al final se llama a ms-reportes; si esa llamada
-     * falla tras los reintentos, se lanza una excepción y la transacción hace rollback,
-     * dejando todo como estaba. No queda estado a medias.
+     * Consistencia (Transactional Outbox): el evento se guarda en el outbox en la MISMA transacción
+     * que el mantenimiento y el área. Si hay rollback, el evento desaparece con ella; si confirma,
+     * OutboxRelay lo publica y lo reintenta hasta que el broker lo confirme (aunque RabbitMQ esté caído
+     * en ese momento). ms-reportes aplica el cambio al consumirlo (consistencia eventual).
      */
     @Transactional
     public Mantenimiento programarMantenimiento(MantenimientoRequest request) {
@@ -54,9 +55,8 @@ public class MantenimientoService {
         areaVerdeRepository.save(areaVerde);
         Mantenimiento guardado = mantenimientoRepository.save(mantenimiento);
 
-        // Llamada cross-service (resiliente e idempotente). Si falla → rollback de todo lo anterior.
-        reportesClient.cambiarEstadoLote(
-                request.getReporteIds(), EstadoReporteRemoto.EN_MANTENIMIENTO, guardado.getId());
+        eventPublisher.publicar(MantenimientoEvent.de(
+                guardado.getId(), areaVerde.getId(), guardado.getReporteIds(), EstadoMantenimiento.PROGRAMADO));
 
         return guardado;
     }
@@ -70,31 +70,24 @@ public class MantenimientoService {
     }
 
     /**
-     * Actualiza el estado de un mantenimiento. Al COMPLETARLO, primero se marcan los
-     * reportes como RESUELTO en ms-reportes (orden "remoto primero"): solo si esa
-     * llamada tiene éxito se aplican los cambios locales (área ACTIVA + mantenimiento
-     * COMPLETADO). Si la llamada falla, nada local cambia y se responde 503.
+     * Actualiza el estado de un mantenimiento. Al COMPLETARLO, el área vuelve a ACTIVA y se
+     * registra en el outbox el evento mantenimiento.completado para que ms-reportes marque
+     * los reportes como RESUELTO y se notifique a los ciudadanos.
      */
     @Transactional
     public Mantenimiento actualizarEstado(Long id, EstadoMantenimiento nuevoEstado) {
         Mantenimiento mantenimiento = obtenerMantenimiento(id);
 
         if (nuevoEstado == EstadoMantenimiento.COMPLETADO) {
-            reportesClient.cambiarEstadoLote(
-                    mantenimiento.getReporteIds(), EstadoReporteRemoto.RESUELTO, null);
-
             AreaVerde areaVerde = mantenimiento.getAreaVerde();
             areaVerde.setEstado(EstadoAreaVerde.ACTIVA);
             areaVerdeRepository.save(areaVerde);
+
+            eventPublisher.publicar(MantenimientoEvent.de(
+                    mantenimiento.getId(), areaVerde.getId(), mantenimiento.getReporteIds(), EstadoMantenimiento.COMPLETADO));
         }
 
         mantenimiento.setEstado(nuevoEstado);
         return mantenimientoRepository.save(mantenimiento);
-    }
-
-    /** Nombres de estado de reporte tal como los entiende ms-reportes (contrato cross-service). */
-    private static final class EstadoReporteRemoto {
-        static final String EN_MANTENIMIENTO = "EN_MANTENIMIENTO";
-        static final String RESUELTO = "RESUELTO";
     }
 }
