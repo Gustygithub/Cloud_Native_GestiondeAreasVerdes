@@ -2,31 +2,38 @@
 
 Proyecto del Parcial I (DSY1107 — Desarrollo Cloud Native I). Sistema de gestión de
 áreas verdes municipales (plazas, parques, jardines) con arquitectura cloud-native:
-frontend **Angular** + **dos microservicios** Spring Boot, autenticación vía Azure AD
-(Microsoft Entra ID) con **MSAL**, protegidos con **API Gateway**, y despliegue en la nube.
+frontend **Angular** + **tres microservicios** Spring Boot (dos de negocio y uno que
+administra RabbitMQ), autenticación vía Azure AD (Microsoft Entra ID) con **MSAL**,
+protegidos con **API Gateway**, y despliegue en la nube.
 
-> Paquetes Java: `com.areasverdes.areas` (ms-areas) y `com.areasverdes.reportes` (ms-reportes).
+> Paquetes Java: `com.areasverdes.areas` (ms-areas), `com.areasverdes.reportes` (ms-reportes)
+> y `com.areasverdes.rabbitadmin` (ms-rabbit-admin).
 
 ## Estructura
 
 ```
 Cloud_Native_GestiondeAreasVerdes/
-  ms-areas/      Microservicio de Áreas Verdes + Mantenimientos (Spring Boot 3, puerto 8082)
-  ms-reportes/   Microservicio de Reportes + Ciudadanos      (Spring Boot 3, puerto 8081)
-  frontend/      Angular 19 + @azure/msal-angular
+  ms-areas/        Microservicio de Áreas Verdes + Mantenimientos (Spring Boot 3, puerto 8082)
+  ms-reportes/     Microservicio de Reportes + Ciudadanos      (Spring Boot 3, puerto 8081)
+  ms-rabbit-admin/ Microservicio administrador de RabbitMQ: colas, exchanges y bindings por REST
+                   (Spring Boot 3, puerto 8083, sin base de datos)
+  frontend/        Angular 19 + @azure/msal-angular
   docker-compose.yml   RabbitMQ 4.2 (broker de mensajería, solo desarrollo local)
 ```
 
 ## Arquitectura de microservicios
 
-Dos microservicios **independientes**, cada uno con su propia base de datos y sus
-propias responsabilidades (RNF05 / RNF07), ambos como **OAuth2 Resource Server** que
-validan el mismo JWT de Azure AD:
+Tres microservicios **independientes**. Dos son de negocio, cada uno con su propia base de
+datos y sus propias responsabilidades (RNF05 / RNF07); el tercero, `ms-rabbit-admin`, no
+tiene base de datos: administra la topología del broker (ver
+[Microservicio administrador de RabbitMQ](#microservicio-administrador-de-rabbitmq)). Los tres
+son **OAuth2 Resource Server** que validan el mismo JWT de Azure AD:
 
 | Microservicio | Entidades propias | Rutas que atiende |
 |---|---|---|
 | **ms-areas** | `AreaVerde`, `Mantenimiento` | `/api/areas-verdes/**`, `/api/mantenimientos/**` |
 | **ms-reportes** | `Ciudadano`, `Reporte` | `/api/reportes/**` |
+| **ms-rabbit-admin** | ninguna (administra colas, exchanges y bindings del broker) | `/api/admin/queues/**`, `/api/admin/exchanges/**`, `/api/admin/bindings/**` |
 
 **Comunicación entre servicios (cross-service):** como los datos están repartidos, hay
 dos referencias por ID (no relaciones JPA): una se resuelve con una consulta **síncrona**
@@ -95,7 +102,9 @@ Cada microservicio levanta por defecto con perfil `local` (H2 en memoria, sin BD
 pero **sí necesita un tenant real de Entra** para crear el `JwtDecoder` al bootear: al
 arrancar descarga `<issuer>/.well-known/openid-configuration`, así que un issuer mal
 escrito hace fallar el arranque (no el primer request).
-Primero el broker de mensajería y después los dos backends (en dos terminales) y el frontend:
+Primero el broker de mensajería y después los backends (uno por terminal) y el frontend.
+`ms-rabbit-admin` es opcional: solo hace falta para administrar la topología de RabbitMQ
+(ver [su sección](#microservicio-administrador-de-rabbitmq)):
 
 ```bash
 # Terminal 0 — RabbitMQ (raíz del repo)
@@ -117,6 +126,12 @@ mvn spring-boot:run
 cd frontend
 npm install
 npm start
+
+# Terminal 4 (opcional) — ms-rabbit-admin (puerto 8083)
+cd ms-rabbit-admin
+export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
+export AZURE_API_CLIENT_ID=40ef3baa-b1f3-4edb-873f-2e39d821fa62
+mvn spring-boot:run
 ```
 
 `mvn test` **no** necesita Azure ni RabbitMQ: los tests reemplazan el `JwtDecoder` real y
@@ -222,7 +237,8 @@ leer el claim `roles` (`Admin` → autoridad `ROLE_Admin`). Por eso en el portal
 
 ### Variables de entorno de los microservicios
 
-Las **mismas** variables van en **los dos** servicios (ver los `application.yml`):
+Las **mismas** variables `AZURE_*` van en **los tres** servicios (ver los `application.yml`; las
+variables propias de `ms-rabbit-admin` están en [su sección](#configuración-de-ms-rabbit-admin)):
 
 | Variable | Valor |
 |---|---|
@@ -1107,6 +1123,170 @@ cd ms-areas && mvn test -Dtest='OutboxBrokerIT#brokerCaido*' -Drabbit.it=true -D
   tomar los eventos con `SELECT … FOR UPDATE SKIP LOCKED` o designar un único relay.
 - Un evento **FALLIDO bloquea** los siguientes de su agregado hasta que se lo reintente (a propósito,
   para no desordenarlos). Por eso el panel lo muestra y existe "Reintentar fallidos".
+
+## Microservicio administrador de RabbitMQ
+
+`ms-rabbit-admin` (puerto **8083**, paquete `com.areasverdes.rabbitadmin`) es el
+"microservicio administrador" de la EP3: permite **crear y eliminar colas, exchanges y
+bindings** de RabbitMQ por REST, sin entrar al panel del broker. No tiene base de datos y
+no toca el código de `ms-areas`, `ms-reportes` ni el frontend: solo habla con el broker.
+
+```
+Admin (JWT) ──► QueueAdminController / ExchangeAdminController / BindingAdminController
+                          │  (solo llaman al servicio; no importan Spring AMQP ni com.rabbitmq)
+                          ▼
+                 RabbitAdminService ──► AmqpAdmin (RabbitAdmin, AMQP :5672)   crear / eliminar
+                          └──────────► HTTP API de gestión (RestClient, :15672) listar / consultar
+```
+
+Escribir usa `AmqpAdmin`; leer usa la HTTP API de gestión porque `AmqpAdmin` no sabe listar.
+Por eso el plugin `rabbitmq_management` tiene que estar habilitado (la imagen
+`rabbitmq:4.2-management` del `docker-compose.yml` ya lo trae).
+
+### Endpoints (solo rol Admin)
+
+Todos con `@PreAuthorize("hasAuthority('ROLE_Admin')")`: sin token → **401**, con rol
+Ciudadano → **403**. `GET /api/health` es público (health check del API Gateway).
+
+| Método | Ruta | Éxito | Qué hace |
+|---|---|---|---|
+| POST | `/api/admin/queues` | **201** + `Location` | Declara una cola. Body: `name`, `durable` (def. `true`), `type` (`classic`\|`quorum`, def. `classic`), `deadLetterExchange`, `deadLetterRoutingKey`, `ttlMs`, `maxLength` |
+| GET | `/api/admin/queues` | 200 | Lista las colas con mensajes, consumidores y si son `protegida` |
+| GET | `/api/admin/queues/{name}` | 200 | Detalle de una cola (404 si no existe) |
+| DELETE | `/api/admin/queues/{name}?ifUnused=&ifEmpty=` | **204** | Elimina la cola. `ifUnused=true`: solo si no tiene consumidores; `ifEmpty=true`: solo si está vacía (por defecto ambos `false`) |
+| POST | `/api/admin/exchanges` | **201** + `Location` | Declara un exchange. Body: `name`, `type` (`direct`\|`topic`\|`fanout`\|`headers`), `durable` (def. `true`) |
+| GET | `/api/admin/exchanges` | 200 | Lista los exchanges (sin el exchange por defecto) |
+| DELETE | `/api/admin/exchanges/{name}` | **204** | Elimina el exchange |
+| POST | `/api/admin/bindings` | **201** + `Location` | Une una cola a un exchange. Body: `queue`, `exchange`, `routingKey` |
+| GET | `/api/admin/bindings?queue=` | 200 | Bindings hacia colas; con `queue`, solo los de esa cola |
+| DELETE | `/api/admin/bindings?queue=&exchange=&routingKey=` | **204** | Elimina el binding identificado por esos tres valores |
+
+Crear es **idempotente a nivel de broker**: declarar una cola/exchange que ya existe con los
+mismos argumentos devuelve 201 sin cambios; con argumentos distintos, **409**. Crear/borrar
+exige el nombre exacto; no hay comodines.
+
+### Validaciones y errores
+
+Los DTOs son `record`s con Bean Validation; el servicio agrega las reglas que dependen del broker.
+
+| Regla | Respuesta |
+|---|---|
+| `name` obligatorio y con patrón `^[A-Za-z0-9._-]{1,255}$` (también en path variables y query params) | 400 |
+| Prefijo `amq.` en el nombre (lo reserva RabbitMQ) | 400 al crear · 409 al eliminar |
+| `type` fuera del enum (`classic`/`quorum`, `direct`/`topic`/`fanout`/`headers`); el mensaje lista los valores válidos | 400 |
+| `ttlMs` y `maxLength` deben ser mayores que 0 | 400 |
+| Cola `quorum` no durable · `deadLetterRoutingKey` sin `deadLetterExchange` | 400 |
+| `routingKey` obligatoria si el exchange es `direct` o `topic` (opcional en `fanout`/`headers`) | 400 |
+| La cola, el exchange o el binding no existe | 404 |
+| Ya existe con otros argumentos (`PRECONDITION_FAILED` del broker) · `ifUnused`/`ifEmpty` no se cumplen | 409 |
+| Recurso **protegido** (ver abajo) | 409 |
+| RabbitMQ o su API de gestión no responden, o rechazan las credenciales | 503 |
+
+El cuerpo de error es el mismo que en `ms-reportes`: `{ timestamp, status, error, message }`.
+
+### Recursos protegidos
+
+Para no romper la demo, la topología de `ms-areas` y `ms-reportes` **no se puede crear ni
+eliminar** por esta API (tampoco los bindings de sus colas). La lista vive en
+[`application.yml`](ms-rabbit-admin/src/main/resources/application.yml) bajo
+`rabbit-admin.protegidos` (nombres exactos, sin comodines; ningún nombre está en el código):
+
+- `areas.mantenimiento.exchange`, `areas.mantenimiento.dlx`, `areas.mantenimiento.dlq`
+- `reportes.mantenimiento.queue`, `notificaciones.completado.queue`
+- `reportes.events`, `cuadrilla.poda.queue`, `auditoria.reportes.queue`, `areas.reportes.queue`
+- `areas.rpc.exchange`, `areas.consulta.queue`
+
+Se pueden **consultar** (`protegida: true` en el GET) y se les puede **agregar** bindings desde
+una cola propia, p. ej. suscribir `demo.cola` a `reportes.events`; lo que no se puede es borrarlos
+ni quitarles sus bindings. Si se suma una cola permanente al sistema, se agrega a esa lista.
+
+### Configuración de ms-rabbit-admin
+
+| Variable | Default | Uso |
+|---|---|---|
+| `AZURE_ISSUER_URI`, `AZURE_API_CLIENT_ID` | — | Las mismas que en los otros servicios (JWT: firma, issuer, audiencia, expiración) |
+| `RABBITMQ_URL` | `amqp://guest:guest@localhost:5672/` | Canal AMQP (`AmqpAdmin`) |
+| `RABBITMQ_MGMT_URL` | `http://localhost:15672` | HTTP API de gestión |
+| `RABBITMQ_MGMT_USER` / `RABBITMQ_MGMT_PASSWORD` | `guest` / `guest` | Basic auth de la API de gestión |
+| `RABBITMQ_VHOST` | `/` | Virtual host que se administra |
+| `SERVER_PORT` | `8083` | Puerto |
+
+Cada creación y eliminación queda en el log con el prefijo `[RABBIT-ADMIN]` y el usuario
+(`preferred_username` del JWT), p. ej. `[RABBIT-ADMIN] admin@... eliminó la cola 'demo.cola'`.
+
+### Ejemplos con curl
+
+`$TOKEN` es un access token de un usuario con rol **Admin** (el mismo que se usa contra los otros
+servicios; en PowerShell usá `curl.exe` y `$env:TOKEN`).
+
+```bash
+BASE=http://localhost:8083/api/admin
+
+# Cola quorum con dead letter, TTL de 60 s y máximo de 1000 mensajes → 201
+curl -i -X POST $BASE/queues -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"demo.cola","type":"quorum","deadLetterExchange":"areas.mantenimiento.dlx","deadLetterRoutingKey":"mantenimiento.dead","ttlMs":60000,"maxLength":1000}'
+
+# Exchange topic → 201
+curl -i -X POST $BASE/exchanges -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"demo.eventos","type":"topic","durable":true}'
+
+# Binding (la routingKey es obligatoria en direct/topic) → 201
+curl -i -X POST $BASE/bindings -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"queue":"demo.cola","exchange":"demo.eventos","routingKey":"demo.#"}'
+
+curl -s $BASE/queues/demo.cola -H "Authorization: Bearer $TOKEN"          # detalle
+curl -s "$BASE/bindings?queue=demo.cola" -H "Authorization: Bearer $TOKEN" # bindings de la cola
+
+# Eliminar: primero el binding, luego la cola y el exchange → 204
+curl -i -X DELETE "$BASE/bindings?queue=demo.cola&exchange=demo.eventos&routingKey=demo.%23" -H "Authorization: Bearer $TOKEN"
+curl -i -X DELETE "$BASE/queues/demo.cola?ifEmpty=true" -H "Authorization: Bearer $TOKEN"
+curl -i -X DELETE $BASE/exchanges/demo.eventos -H "Authorization: Bearer $TOKEN"
+
+# Recurso protegido → 409
+curl -i -X DELETE $BASE/queues/reportes.mantenimiento.queue -H "Authorization: Bearer $TOKEN"
+```
+
+(En la URL de un `DELETE` de binding, `#` va como `%23`.)
+
+### Guion de demo: crear cola → binding → publicar → borrar
+
+Con RabbitMQ y `ms-rabbit-admin` levantados, y el panel del broker abierto en
+<http://localhost:15672> (`guest` / `guest`) para ver cada paso reflejado en *Queues* y *Exchanges*.
+Las estadísticas del panel y de los `GET` (mensajes, consumidores) se refrescan cada ~5 s.
+
+1. **Crear el exchange**: `POST /exchanges` con `demo.eventos` / `topic` → 201. Aparece en *Exchanges*.
+2. **Crear la cola**: `POST /queues` con `demo.cola` → 201. Aparece en *Queues* con `Messages = 0`.
+3. **Crear el binding**: `POST /bindings` (`demo.cola` ← `demo.eventos`, `demo.#`) → 201.
+   `GET /bindings?queue=demo.cola` lo muestra.
+4. **Publicar un mensaje** por la API del broker (este microservicio administra, no publica):
+   ```bash
+   curl -s -u guest:guest -X POST http://localhost:15672/api/exchanges/%2F/demo.eventos/publish \
+     -H 'Content-Type: application/json' \
+     -d '{"properties":{},"routing_key":"demo.hola","payload":"hola desde la demo","payload_encoding":"string"}'
+   # → {"routed":true}   (false si no hubiera binding que coincida)
+   ```
+   Tras unos segundos, `GET /queues/demo.cola` muestra `messages: 1`. Para leerlo sin consumirlo:
+   ```bash
+   curl -s -u guest:guest -X POST http://localhost:15672/api/queues/%2F/demo.cola/get \
+     -H 'Content-Type: application/json' -d '{"count":1,"ackmode":"ack_requeue_true","encoding":"auto"}'
+   ```
+5. **Probar la protección**: `DELETE /queues/reportes.mantenimiento.queue` → **409**, y
+   `DELETE /queues/demo.cola?ifEmpty=true` → **409** mientras tenga el mensaje (la condición no se cumple).
+6. **Variante con el sistema real** (opcional): `POST /bindings` de `demo.cola` a `reportes.events` con
+   `reporte.creado.#`; al crear un reporte desde la app, también llega a `demo.cola`.
+7. **Borrar**: el binding (204), la cola (204; ahora sí, sin `ifEmpty` o tras vaciarla) y el exchange (204).
+   Los tres desaparecen del panel y cada borrado queda en el log con el usuario.
+
+### Tests
+
+```bash
+cd ms-rabbit-admin && mvn test
+```
+
+No necesitan broker ni Azure: el servicio se prueba con `AmqpAdmin` mockeado y la API de gestión
+simulada (`MockRestServiceServer`), los controllers con `MockMvc` (400/404/409/503) y la seguridad
+(401 sin token, 403 con rol Ciudadano, 2xx con Admin) con el `JwtDecoder` reemplazado por un mock.
+Un test adicional verifica que ningún controller importa `org.springframework.amqp` ni `com.rabbitmq`.
 
 ## Despliegue en la nube
 
