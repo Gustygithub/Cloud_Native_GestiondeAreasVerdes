@@ -1,6 +1,7 @@
 package com.areasverdes.rabbitadmin.config;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -25,6 +26,7 @@ import java.util.List;
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
+@EnableConfigurationProperties(CorsProperties.class)
 public class SecurityConfig {
 
     @Value("${security.jwt.issuer-uri}")
@@ -36,13 +38,16 @@ public class SecurityConfig {
     private final AzureAdJwtAuthenticationConverter jwtAuthenticationConverter;
     private final RestAuthEntryPoint restAuthEntryPoint;
     private final RestAccessDeniedHandler restAccessDeniedHandler;
+    private final CorsProperties corsProperties;
 
     public SecurityConfig(AzureAdJwtAuthenticationConverter jwtAuthenticationConverter,
                            RestAuthEntryPoint restAuthEntryPoint,
-                           RestAccessDeniedHandler restAccessDeniedHandler) {
+                           RestAccessDeniedHandler restAccessDeniedHandler,
+                           CorsProperties corsProperties) {
         this.jwtAuthenticationConverter = jwtAuthenticationConverter;
         this.restAuthEntryPoint = restAuthEntryPoint;
         this.restAccessDeniedHandler = restAccessDeniedHandler;
+        this.corsProperties = corsProperties;
     }
 
     @Bean
@@ -87,11 +92,11 @@ public class SecurityConfig {
         return decoder;
     }
 
-    /** Permite que el frontend Angular (localhost:4200) consuma la API en desarrollo. */
+    /** Orígenes permitidos: los de security.cors.allowed-origins (application.yml / CORS_ALLOWED_ORIGINS). */
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuracion = new CorsConfiguration();
-        configuracion.setAllowedOrigins(List.of("http://localhost:4200"));
+        configuracion.setAllowedOrigins(corsProperties.allowedOrigins());
         configuracion.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuracion.setAllowedHeaders(List.of("*"));
         configuracion.setAllowCredentials(false);

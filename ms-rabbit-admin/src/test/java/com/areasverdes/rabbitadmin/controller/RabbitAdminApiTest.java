@@ -10,6 +10,7 @@ import com.areasverdes.rabbitadmin.config.SecurityConfig;
 import com.areasverdes.rabbitadmin.service.RabbitAdminService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.amqp.AmqpConnectException;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.Binding;
@@ -34,10 +35,12 @@ import java.io.IOException;
 import java.net.ConnectException;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -210,6 +213,22 @@ class RabbitAdminApiTest {
                 .andExpect(jsonPath("$.type").value("quorum"))
                 .andExpect(jsonPath("$.arguments['x-dead-letter-exchange']").value("demo.dlx"));
         verify(amqpAdmin).declareQueue(any(Queue.class));
+    }
+
+    /** Como RabbitMQ: declarar de nuevo una cola con los MISMOS argumentos no falla (201); con otros, sí (409). */
+    @Test
+    void crearLaMismaColaDosVecesConLosMismosArgumentosEsIdempotenteYDevuelve201() throws Exception {
+        String cuerpo = "{\"name\":\"demo.queue\",\"durable\":true,\"ttlMs\":60000}";
+
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(conCuerpo(post("/api/admin/queues"), cuerpo).with(admin))
+                    .andExpect(status().isCreated());
+        }
+
+        ArgumentCaptor<Queue> captor = ArgumentCaptor.forClass(Queue.class);
+        verify(amqpAdmin, times(2)).declareQueue(captor.capture());
+        assertThat(captor.getAllValues().get(0).getArguments()).isEqualTo(captor.getAllValues().get(1).getArguments());
+        assertThat(captor.getAllValues().get(0).isDurable()).isEqualTo(captor.getAllValues().get(1).isDurable());
     }
 
     @Test
