@@ -1,3 +1,6 @@
 .vscode/
 backend/
 .DS_Store
+
+# Credenciales locales (la plantilla es .env.example)
+.env

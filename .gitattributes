@@ -1,0 +1,3 @@
+# Los scripts que se montan en contenedores Linux deben conservar saltos de línea LF aunque el repo
+# se clone en Windows (con CRLF el shell falla con "bad interpreter" / ": command not found").
+*.sh text eol=lf

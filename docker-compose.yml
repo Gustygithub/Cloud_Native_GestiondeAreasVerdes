@@ -1,24 +1,73 @@
-# Broker RabbitMQ para desarrollo local (mensajería ms-areas → ms-reportes).
-# Panel de administración: http://localhost:15672 (guest / guest)
+# Clúster RabbitMQ de 2 nodos para desarrollo local y para la demo (mensajería ms-areas / ms-reportes).
+#
+#   rabbit1  AMQP localhost:5672   gestión http://localhost:15672
+#   rabbit2  AMQP localhost:5673   gestión http://localhost:15673   (se une a rabbit1 al arrancar)
+#
+# Credenciales y cookie salen de variables de entorno (ver .env.example; sin .env valen los
+# valores por defecto de abajo, solo aptos para local). En la nube hay que cambiarlas y NO exponer
+# 5672 / 15672 al público.
+#
+#   docker compose up -d        levanta los dos nodos y forma el clúster
+#   docker compose ps           ambos deben quedar "healthy"
+#   docker compose exec rabbit1 rabbitmqctl cluster_status
+#
+# Los puertos del host se pueden cambiar con RABBIT1_AMQP_PORT, RABBIT1_MGMT_PORT, RABBIT2_AMQP_PORT y
+# RABBIT2_MGMT_PORT (p. ej. para correr pruebas junto a otro broker).
+
+x-rabbit-entorno: &rabbit-entorno
+  # Misma cookie en los dos nodos: es lo que les permite formar un clúster.
+  RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-areasverdes-cookie-local}
+  # La imagen crea este usuario en el primer arranque de cada volumen.
+  RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+  RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+
+x-rabbit-salud: &rabbit-salud
+  # "healthy" solo cuando el nodo respondió Y terminó su preparación (unión al clúster + políticas).
+  test: ["CMD-SHELL", "test -f /tmp/node-ready && rabbitmq-diagnostics -q check_running"]
+  interval: 10s
+  timeout: 10s
+  retries: 6
+  start_period: 40s
+
 services:
-  rabbitmq:
+  rabbit1:
     image: rabbitmq:4.2-management
-    container_name: areasverdes-rabbitmq
+    hostname: rabbit1                 # el nombre del nodo es rabbit@rabbit1: debe ser fijo
+    entrypoint: ["/bin/bash", "/opt/areasverdes/cluster-entrypoint.sh"]
+    environment:
+      <<: *rabbit-entorno
     ports:
-      - "5672:5672"     # AMQP
-      - "15672:15672"   # Management UI
+      - "${RABBIT1_AMQP_PORT:-5672}:5672"     # AMQP
+      - "${RABBIT1_MGMT_PORT:-15672}:15672"   # consola de gestión
     volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
-      # Políticas de retención + usuario guest, importados al arrancar (ver rabbitmq/).
+      - rabbit1_data:/var/lib/rabbitmq
+      - ./rabbitmq/cluster-entrypoint.sh:/opt/areasverdes/cluster-entrypoint.sh:ro
       - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-areasverdes.conf:ro
       - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
+    healthcheck: *rabbit-salud
+    restart: unless-stopped
+
+  rabbit2:
+    image: rabbitmq:4.2-management
+    hostname: rabbit2
+    entrypoint: ["/bin/bash", "/opt/areasverdes/cluster-entrypoint.sh"]
+    environment:
+      <<: *rabbit-entorno
+      CLUSTER_JOIN_TO: rabbit1        # el script hace stop_app / join_cluster rabbit@rabbit1 / start_app
+    ports:
+      - "${RABBIT2_AMQP_PORT:-5673}:5672"
+      - "${RABBIT2_MGMT_PORT:-15673}:15672"
+    volumes:
+      - rabbit2_data:/var/lib/rabbitmq
+      - ./rabbitmq/cluster-entrypoint.sh:/opt/areasverdes/cluster-entrypoint.sh:ro
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-areasverdes.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    depends_on:
+      rabbit1:
+        condition: service_healthy
+    healthcheck: *rabbit-salud
     restart: unless-stopped
 
 volumes:
-  rabbitmq_data:
+  rabbit1_data:
+  rabbit2_data:
