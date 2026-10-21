@@ -31,10 +31,9 @@ rabbit-admin:
   # Topología de la demo (ms-areas + ms-reportes): se puede CONSULTAR, pero NO ELIMINAR por esta API
   # (ni sus bindings). Nombres exactos; si se agregan colas permanentes al sistema, se suman acá.
   protegidos:
-    # Mantenimientos (ms-areas publica, ms-reportes consume) y dead letter
+    # Mantenimientos (ms-areas publica, ms-reportes consume) y dead letter exchange compartido
     - areas.mantenimiento.exchange
     - areas.mantenimiento.dlx
-    - areas.mantenimiento.dlq
     - reportes.mantenimiento.queue
     - notificaciones.completado.queue
     # Publish/Subscribe de reportes
@@ -42,6 +41,14 @@ rabbit-admin:
     - cuadrilla.poda.queue
     - auditoria.reportes.queue
     - areas.reportes.queue
+    # Una dead letter queue por cola de trabajo ("<cola>.dlq"). Reemplazan a la antigua DLQ única
+    # areas.mantenimiento.dlq, que ya no forma parte de la topología (por eso ya no está protegida: si
+    # quedó en un broker viejo se puede eliminar con esta API).
+    - reportes.mantenimiento.queue.dlq
+    - notificaciones.completado.queue.dlq
+    - cuadrilla.poda.queue.dlq
+    - auditoria.reportes.queue.dlq
+    - areas.reportes.queue.dlq
     # Request/Reply de áreas
     - areas.rpc.exchange
     - areas.consulta.queue
