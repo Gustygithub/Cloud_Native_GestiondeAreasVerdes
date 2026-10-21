@@ -11,7 +11,8 @@
       "priority": 0,
       "definition": {
         "message-ttl": 604800000,
-        "max-length": 1000
+        "max-length": 1000,
+        "delivery-limit": -1
       }
     },
     {

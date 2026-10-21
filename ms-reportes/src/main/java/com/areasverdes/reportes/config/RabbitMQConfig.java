@@ -29,6 +29,9 @@ import static com.areasverdes.reportes.config.RabbitNames.*;
  * RabbitMQ en ms-reportes (consumidor). Declara la topología completa (es idempotente:
  * si ya existe en el broker con los mismos argumentos, no hace nada):
  *
+ * Todas las colas (de trabajo y DLQ) son QUORUM: replicadas entre los nodos del clúster (README, "Clúster de 2 nodos").
+ * Cambiar el tipo de una cola que ya existe da PRECONDITION_FAILED: hay que recrear el broker.
+ *
  *   areas.mantenimiento.exchange (direct)
  *     ├─ mantenimiento.programado ─→ reportes.mantenimiento.queue
  *     ├─ mantenimiento.completado ─→ reportes.mantenimiento.queue
@@ -147,7 +150,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue reportesMantenimientoDlq() {
-        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_DLQ).build();
+        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_DLQ).quorum().build();
     }
 
     @Bean
@@ -157,7 +160,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue notificacionesCompletadoDlq() {
-        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_DLQ).build();
+        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_DLQ).quorum().build();
     }
 
     @Bean
@@ -167,7 +170,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue cuadrillaPodaDlq() {
-        return QueueBuilder.durable(CUADRILLA_PODA_DLQ).build();
+        return QueueBuilder.durable(CUADRILLA_PODA_DLQ).quorum().build();
     }
 
     @Bean
@@ -177,7 +180,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue auditoriaReportesDlq() {
-        return QueueBuilder.durable(AUDITORIA_REPORTES_DLQ).build();
+        return QueueBuilder.durable(AUDITORIA_REPORTES_DLQ).quorum().build();
     }
 
     @Bean
@@ -194,7 +197,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue reportesMantenimientoQueue() {
-        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_QUEUE)
+        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
                 .deadLetterRoutingKey(REPORTES_MANTENIMIENTO_DLQ)
                 .build();
@@ -202,7 +205,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue notificacionesCompletadoQueue() {
-        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_QUEUE)
+        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
                 .deadLetterRoutingKey(NOTIFICACIONES_COMPLETADO_DLQ)
                 .build();
@@ -242,7 +245,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue cuadrillaPodaQueue() {
-        return QueueBuilder.durable(CUADRILLA_PODA_QUEUE)
+        return QueueBuilder.durable(CUADRILLA_PODA_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
                 .deadLetterRoutingKey(CUADRILLA_PODA_DLQ)
                 .build();
@@ -250,7 +253,7 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue auditoriaReportesQueue() {
-        return QueueBuilder.durable(AUDITORIA_REPORTES_QUEUE)
+        return QueueBuilder.durable(AUDITORIA_REPORTES_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
                 .deadLetterRoutingKey(AUDITORIA_REPORTES_DLQ)
                 .build();

@@ -26,6 +26,9 @@ import com.areasverdes.areas.outbox.CallbacksPublicacion;
 /**
  * RabbitMQ en ms-areas. Los mensajes viajan como JSON para no compartir clases Java.
  *
+ * Todas las colas son QUORUM (replicadas entre los nodos del clúster, ver README "Clúster de 2 nodos").
+ * Cambiar el tipo de una cola que ya existe da PRECONDITION_FAILED: hay que recrear el broker.
+ *
  * - Productor de mantenimientos: solo declara su exchange; no conoce qué colas lo escuchan.
  * - Suscriptor de reportes (Pub/Sub): declara SU cola "areas.reportes.queue" enlazada con
  *   "reporte.creado.*" y "reporte.resuelto.*" al topic exchange de ms-reportes. Exchange y DLX se declaran también acá
@@ -126,7 +129,7 @@ public class RabbitMQConfig {
     /** Dead letter hacia SU propia DLQ (areas.reportes.queue.dlq): la routing key es el nombre de esa DLQ. */
     @Bean
     public Queue areasReportesQueue() {
-        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_QUEUE)
+        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_QUEUE).quorum()
                 .deadLetterExchange(RabbitNames.MANTENIMIENTO_DLX)
                 .deadLetterRoutingKey(RabbitNames.AREAS_REPORTES_DLQ)
                 .build();
@@ -139,7 +142,7 @@ public class RabbitMQConfig {
      */
     @Bean
     public Queue areasReportesDlq() {
-        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_DLQ).build();
+        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_DLQ).quorum().build();
     }
 
     @Bean
@@ -156,10 +159,14 @@ public class RabbitMQConfig {
         return ExchangeBuilder.directExchange(RabbitNames.AREAS_RPC_EXCHANGE).durable(true).build();
     }
 
-    /** Durable y SIN dead-letter: una consulta que falla se responde con existe=false / motivo. */
+    /**
+     * Durable, quorum y SIN dead-letter: una consulta que falla se responde con existe=false / motivo.
+     * Quorum es compatible con el RPC: soporta el {@code expiration} por mensaje (una consulta sin respuesta
+     * vence igual) y el direct reply-to del cliente no depende del tipo de cola.
+     */
     @Bean
     public Queue areasConsultaQueue() {
-        return QueueBuilder.durable(RabbitNames.AREAS_CONSULTA_QUEUE).build();
+        return QueueBuilder.durable(RabbitNames.AREAS_CONSULTA_QUEUE).quorum().build();
     }
 
     @Bean

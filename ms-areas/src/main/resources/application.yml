@@ -6,7 +6,12 @@ spring:
   # Broker RabbitMQ: ms-areas publica eventos de mantenimiento (productor) y consume
   # eventos de reportes (suscriptor Pub/Sub). Misma política de consumo que ms-reportes.
   rabbitmq:
-    addresses: ${RABBITMQ_URL:amqp://guest:guest@localhost:5672/}
+    # Los DOS nodos del clúster: si uno cae, el cliente reconecta al otro. RABBITMQ_ADDRESSES = lista "host:puerto"
+    # separada por comas; RABBITMQ_URL (un solo amqp://usuario:clave@host:puerto/) sigue valiendo y tiene prioridad
+    # sobre el valor por defecto. Usuario y clave: RABBITMQ_USER / RABBITMQ_PASSWORD (guest/guest SOLO en local).
+    addresses: ${RABBITMQ_ADDRESSES:${RABBITMQ_URL:localhost:5672,localhost:5673}}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
     # Ack del productor: el broker confirma cada publicación (correlated) y devuelve las que no
     # llegan a ninguna cola (returns + mandatory). Lo usa el OutboxRelay para marcar ENVIADO.
     publisher-confirm-type: correlated

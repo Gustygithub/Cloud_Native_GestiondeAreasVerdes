@@ -189,7 +189,8 @@ class ReportesPendientesIntegrationTest {
         Queue dlq = colas.stream().filter(q -> q.getName().equals(RabbitNames.AREAS_REPORTES_DLQ)).findFirst().orElseThrow();
         assertThat(dlq.getName()).isEqualTo("areas.reportes.queue.dlq");
         assertThat(dlq.isDurable()).isTrue();
-        assertThat(dlq.getArguments()).isEmpty(); // la retención sale de las políticas del broker
+        // Solo el tipo quorum: la retención sale de las políticas del broker.
+        assertThat(dlq.getArguments()).containsOnlyKeys("x-queue-type").containsEntry("x-queue-type", "quorum");
 
         assertThat(bindings).filteredOn(b -> b.getDestination().equals(RabbitNames.AREAS_REPORTES_DLQ))
                 .singleElement()
@@ -197,8 +198,9 @@ class ReportesPendientesIntegrationTest {
                     assertThat(b.getExchange()).isEqualTo("areas.mantenimiento.dlx");
                     assertThat(b.getRoutingKey()).isEqualTo("areas.reportes.queue.dlq");
                 });
-        // El servidor RPC sigue SIN dead-letter: sus errores se responden, no se encolan.
+        // El servidor RPC sigue SIN dead-letter (sus errores se responden, no se encolan) y también es quorum.
         Queue rpc = colas.stream().filter(q -> q.getName().equals(RabbitNames.AREAS_CONSULTA_QUEUE)).findFirst().orElseThrow();
-        assertThat(rpc.getArguments()).doesNotContainKey("x-dead-letter-exchange");
+        assertThat(rpc.getArguments()).doesNotContainKey("x-dead-letter-exchange").containsEntry("x-queue-type", "quorum");
+        assertThat(colas).allSatisfy(q -> assertThat(q.getArguments()).containsEntry("x-queue-type", "quorum"));
     }
 }

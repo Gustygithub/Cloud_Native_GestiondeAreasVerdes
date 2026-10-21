@@ -70,12 +70,16 @@ class RabbitContextTest {
                     .containsEntry("x-dead-letter-routing-key", trabajo + ".dlq");
         }
 
-        // Las DLQ son durables y sin argumentos propios (la retención sale de las políticas del broker).
+        // Las DLQ son durables y su único argumento es el tipo quorum (la retención sale de las políticas del broker).
         context.getBeansOfType(Queue.class).values().stream().filter(q -> q.getName().endsWith(".dlq"))
                 .forEach(dlq -> {
                     assertThat(dlq.isDurable()).isTrue();
-                    assertThat(dlq.getArguments()).isEmpty();
+                    assertThat(dlq.getArguments()).containsOnlyKeys("x-queue-type");
                 });
+
+        // TODAS las colas (de trabajo y DLQ) son quorum: replicadas entre los nodos del clúster.
+        assertThat(context.getBeansOfType(Queue.class).values())
+                .allSatisfy(q -> assertThat(q.getArguments()).containsEntry("x-queue-type", "quorum"));
 
         // 3 de mantenimientos + 4 de las DLQ (una por cola) + 2 de Pub/Sub (cuadrilla y auditoría).
         assertThat(context.getBeansOfType(Binding.class)).hasSize(9);
@@ -91,6 +95,15 @@ class RabbitContextTest {
         // 2 de mantenimientos + 2 de Pub/Sub.
         assertThat(registry.getListenerContainers()).hasSize(4);
         assertThat(registry.getListenerContainers()).noneMatch(c -> c.isRunning());
+    }
+
+    @Autowired
+    private org.springframework.boot.autoconfigure.amqp.RabbitProperties rabbitProperties;
+
+    @Test
+    void elClienteSeConfiguraConLosDosNodosDelClusterParaReconectarSiUnoCae() {
+        // Valor por defecto del application.yml (sin RABBITMQ_ADDRESSES / RABBITMQ_URL en el entorno de test).
+        assertThat(rabbitProperties.determineAddresses()).isEqualTo("localhost:5672,localhost:5673");
     }
 
     @Test
