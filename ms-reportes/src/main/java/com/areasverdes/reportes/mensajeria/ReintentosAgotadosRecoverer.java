@@ -7,7 +7,7 @@ import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.retry.MessageRecoverer;
 import org.springframework.core.NestedExceptionUtils;
 
-import static com.areasverdes.reportes.config.RabbitNames.MANTENIMIENTO_DLQ;
+import static com.areasverdes.reportes.config.RabbitNames.dlqDe;
 
 /**
  * Qué hacer cuando se agotan los reintentos de un error recuperable: rechazar el mensaje sin
@@ -29,7 +29,7 @@ public class ReintentosAgotadosRecoverer implements MessageRecoverer {
         long tag = message.getMessageProperties().getDeliveryTag();
         Throwable raiz = NestedExceptionUtils.getMostSpecificCause(cause);
         log.error("[DLQ] cola={} tag={} reintentos agotados ({}) → basicNack sin reencolar → DLQ {}",
-                cola, tag, raiz.getMessage(), MANTENIMIENTO_DLQ);
+                cola, tag, raiz.getMessage(), dlqDe(cola));
         throw new AmqpRejectAndDontRequeueException("Reintentos agotados: " + raiz.getMessage(), true, cause);
     }
 }

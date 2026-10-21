@@ -1,6 +1,7 @@
 package com.areasverdes.reportes.event;
 
 import com.areasverdes.reportes.config.RabbitNames;
+import com.areasverdes.reportes.mensajeria.DlqProperties;
 import com.areasverdes.reportes.mensajeria.ReintentosAgotadosRecoverer;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.AcknowledgeMode;
@@ -46,30 +47,64 @@ class RabbitContextTest {
                 .containsExactlyInAnyOrder(
                         RabbitNames.REPORTES_MANTENIMIENTO_QUEUE,
                         RabbitNames.NOTIFICACIONES_COMPLETADO_QUEUE,
-                        RabbitNames.MANTENIMIENTO_DLQ,
                         RabbitNames.CUADRILLA_PODA_QUEUE,
-                        RabbitNames.AUDITORIA_REPORTES_QUEUE);
+                        RabbitNames.AUDITORIA_REPORTES_QUEUE,
+                        // Una DLQ por cola de trabajo (la de areas.reportes.queue la declara ms-areas).
+                        RabbitNames.REPORTES_MANTENIMIENTO_DLQ,
+                        RabbitNames.NOTIFICACIONES_COMPLETADO_DLQ,
+                        RabbitNames.CUADRILLA_PODA_DLQ,
+                        RabbitNames.AUDITORIA_REPORTES_DLQ);
 
         Queue reportes = context.getBean("reportesMantenimientoQueue", Queue.class);
         assertThat(reportes.isDurable()).isTrue();
         assertThat(reportes.getArguments()).containsEntry("x-dead-letter-exchange", RabbitNames.MANTENIMIENTO_DLX);
 
-        // Los suscriptores Pub/Sub reutilizan el mismo DLX que las colas de mantenimiento.
-        for (String suscriptora : List.of(RabbitNames.CUADRILLA_PODA_QUEUE, RabbitNames.AUDITORIA_REPORTES_QUEUE)) {
+        // Todas las colas de trabajo hacen dead-letter al mismo DLX, cada una con la routing key de SU DLQ.
+        for (String trabajo : List.of(RabbitNames.REPORTES_MANTENIMIENTO_QUEUE, RabbitNames.NOTIFICACIONES_COMPLETADO_QUEUE,
+                RabbitNames.CUADRILLA_PODA_QUEUE, RabbitNames.AUDITORIA_REPORTES_QUEUE)) {
             Queue cola = context.getBeansOfType(Queue.class).values().stream()
-                    .filter(q -> q.getName().equals(suscriptora)).findFirst().orElseThrow();
+                    .filter(q -> q.getName().equals(trabajo)).findFirst().orElseThrow();
             assertThat(cola.isDurable()).isTrue();
             assertThat(cola.getArguments())
                     .containsEntry("x-dead-letter-exchange", RabbitNames.MANTENIMIENTO_DLX)
-                    .containsEntry("x-dead-letter-routing-key", RabbitNames.RK_DEAD_LETTER);
+                    .containsEntry("x-dead-letter-routing-key", trabajo + ".dlq");
         }
 
-        // 3 de mantenimientos + 1 del DLX + 2 de Pub/Sub (cuadrilla y auditoría).
-        assertThat(context.getBeansOfType(Binding.class)).hasSize(6);
+        // Las DLQ son durables y sin argumentos propios (la retención sale de las políticas del broker).
+        context.getBeansOfType(Queue.class).values().stream().filter(q -> q.getName().endsWith(".dlq"))
+                .forEach(dlq -> {
+                    assertThat(dlq.isDurable()).isTrue();
+                    assertThat(dlq.getArguments()).isEmpty();
+                });
+
+        // 3 de mantenimientos + 4 de las DLQ (una por cola) + 2 de Pub/Sub (cuadrilla y auditoría).
+        assertThat(context.getBeansOfType(Binding.class)).hasSize(9);
+        assertThat(context.getBeansOfType(Binding.class).values())
+                .filteredOn(b -> b.getExchange().equals(RabbitNames.MANTENIMIENTO_DLX))
+                .extracting(Binding::getDestination, Binding::getRoutingKey)
+                .containsExactlyInAnyOrder(
+                        org.assertj.core.api.Assertions.tuple(RabbitNames.REPORTES_MANTENIMIENTO_DLQ, RabbitNames.REPORTES_MANTENIMIENTO_DLQ),
+                        org.assertj.core.api.Assertions.tuple(RabbitNames.NOTIFICACIONES_COMPLETADO_DLQ, RabbitNames.NOTIFICACIONES_COMPLETADO_DLQ),
+                        org.assertj.core.api.Assertions.tuple(RabbitNames.CUADRILLA_PODA_DLQ, RabbitNames.CUADRILLA_PODA_DLQ),
+                        org.assertj.core.api.Assertions.tuple(RabbitNames.AUDITORIA_REPORTES_DLQ, RabbitNames.AUDITORIA_REPORTES_DLQ));
 
         // 2 de mantenimientos + 2 de Pub/Sub.
         assertThat(registry.getListenerContainers()).hasSize(4);
         assertThat(registry.getListenerContainers()).noneMatch(c -> c.isRunning());
+    }
+
+    @Test
+    void lasDlqAdministradasEnElApplicationYmlSonUnaPorColaDeTrabajoYCoincidenConLasDeclaradas() {
+        List<String> configuradas = context.getBean(DlqProperties.class).colas();
+
+        assertThat(configuradas).containsExactlyInAnyOrder(
+                RabbitNames.REPORTES_MANTENIMIENTO_DLQ, RabbitNames.NOTIFICACIONES_COMPLETADO_DLQ,
+                RabbitNames.CUADRILLA_PODA_DLQ, RabbitNames.AUDITORIA_REPORTES_DLQ, RabbitNames.AREAS_REPORTES_DLQ);
+        // Salvo la de ms-areas, toda DLQ configurada está declarada acá (y viceversa).
+        List<String> declaradas = context.getBeansOfType(Queue.class).values().stream()
+                .map(Queue::getName).filter(n -> n.endsWith(".dlq")).toList();
+        assertThat(configuradas).containsAll(declaradas);
+        assertThat(configuradas).filteredOn(n -> !declaradas.contains(n)).containsExactly(RabbitNames.AREAS_REPORTES_DLQ);
     }
 
     @Test

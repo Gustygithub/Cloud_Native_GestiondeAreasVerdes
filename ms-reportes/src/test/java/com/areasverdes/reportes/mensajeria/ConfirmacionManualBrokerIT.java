@@ -50,6 +50,7 @@ class ConfirmacionManualBrokerIT {
     @Autowired private AmqpAdmin amqpAdmin;
     @Autowired private SimuladorFalla simuladorFalla;
     @Autowired private RabbitListenerEndpointRegistry registry;
+    @Autowired private DlqAdminService dlqAdminService;
 
     private static final String COLA = RabbitNames.REPORTES_MANTENIMIENTO_QUEUE;
 
@@ -68,7 +69,7 @@ class ConfirmacionManualBrokerIT {
     }
 
     private static String dlqDe(String cola) {
-        return RabbitNames.MANTENIMIENTO_DLQ;
+        return RabbitNames.dlqDe(cola);
     }
 
     private long mensajes(String cola) {
@@ -142,6 +143,42 @@ class ConfirmacionManualBrokerIT {
         assertThat(mensajes(dlqDe(COLA))).isEqualTo(1);
         assertThat(ocurrencias(salida.getOut(), "[NACK] cola=" + COLA)).isEqualTo(1);
         assertThat(salida.getOut()).doesNotContain("[REINTENTO]").doesNotContain("[ACK] cola=" + COLA);
+    }
+
+    /**
+     * Una DLQ por cola: un evento inválido que rechazan dos suscriptores (cuadrilla de poda y auditoría) termina en
+     * la DLQ de CADA uno, y en ninguna otra; el x-death de cada mensaje apunta a su propia cola de origen.
+     */
+    @Test
+    void cadaColaRechazaHaciaSuPropiaDlqYNoHaciaLasDemas() throws Exception {
+        for (String dlq : List.of(RabbitNames.CUADRILLA_PODA_DLQ, RabbitNames.AUDITORIA_REPORTES_DLQ,
+                RabbitNames.REPORTES_MANTENIMIENTO_DLQ, RabbitNames.NOTIFICACIONES_COMPLETADO_DLQ)) {
+            amqpAdmin.purgeQueue(dlq);
+        }
+        amqpAdmin.purgeQueue(RabbitNames.CUADRILLA_PODA_QUEUE);
+        amqpAdmin.purgeQueue(RabbitNames.AUDITORIA_REPORTES_QUEUE);
+
+        // reporteId nulo: ambos suscriptores lo consideran inválido y lo rechazan sin reintentos.
+        rabbitTemplate.convertAndSend(RabbitNames.REPORTES_EVENTS_EXCHANGE, "reporte.creado.poda",
+                new com.areasverdes.reportes.event.ReporteEvent(null, 1L, "Plaza", "PODA", "PENDIENTE", "ana@example.com", Instant.now()));
+
+        esperar(() -> mensajes(RabbitNames.CUADRILLA_PODA_DLQ) == 1 && mensajes(RabbitNames.AUDITORIA_REPORTES_DLQ) == 1, 10_000);
+        detenerConsumidores();
+
+        assertThat(mensajes(RabbitNames.CUADRILLA_PODA_DLQ)).isEqualTo(1);
+        assertThat(mensajes(RabbitNames.AUDITORIA_REPORTES_DLQ)).isEqualTo(1);
+        assertThat(mensajes(RabbitNames.REPORTES_MANTENIMIENTO_DLQ)).isZero();
+        assertThat(mensajes(RabbitNames.NOTIFICACIONES_COMPLETADO_DLQ)).isZero();
+        assertThat(mensajes(RabbitNames.CUADRILLA_PODA_QUEUE)).isZero();
+        assertThat(mensajes(RabbitNames.AUDITORIA_REPORTES_QUEUE)).isZero();
+        // Se inspeccionan por DLQ: cada mensaje conserva en x-death la cola donde murió.
+        assertThat(dlqAdminService.listar(10, RabbitNames.CUADRILLA_PODA_DLQ))
+                .singleElement().satisfies(m -> assertThat(m.xDeath().get(0).queue()).isEqualTo(RabbitNames.CUADRILLA_PODA_QUEUE));
+        assertThat(dlqAdminService.listar(10, RabbitNames.AUDITORIA_REPORTES_QUEUE)) // acepta la cola de origen
+                .singleElement().satisfies(m -> assertThat(m.xDeath().get(0).queue()).isEqualTo(RabbitNames.AUDITORIA_REPORTES_QUEUE));
+        assertThat(dlqAdminService.contar()).isEqualTo(2);
+        assertThat(dlqAdminService.contarPorDlq(null)).containsEntry(RabbitNames.CUADRILLA_PODA_DLQ, 1L)
+                .containsEntry(RabbitNames.REPORTES_MANTENIMIENTO_DLQ, 0L);
     }
 
     @Test

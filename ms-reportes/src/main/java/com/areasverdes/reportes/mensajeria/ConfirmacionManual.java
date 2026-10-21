@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 
-import static com.areasverdes.reportes.config.RabbitNames.MANTENIMIENTO_DLQ;
+import static com.areasverdes.reportes.config.RabbitNames.dlqDe;
 
 /**
  * Confirmaciones explícitas (acknowledge-mode MANUAL) de los listeners de trabajo. Cada mensaje
@@ -49,7 +49,7 @@ public class ConfirmacionManual {
     public void rechazar(Channel channel, long deliveryTag, String cola, String motivo) throws IOException {
         channel.basicNack(deliveryTag, false, false);
         log.warn("[NACK] cola={} tag={} error no recuperable: {} → sin reencolar, va a la DLQ {}",
-                cola, deliveryTag, motivo, MANTENIMIENTO_DLQ);
+                cola, deliveryTag, motivo, dlqDe(cola));
     }
 
     /**

@@ -42,13 +42,13 @@ public class ConfirmacionManual {
 
     /**
      * Error que reintentar no arregla (routing key desconocida, área inexistente, evento incompleto...):
-     * basicNack sin reencolar. El broker lo dead-letterea (DLX {@code areas.mantenimiento.dlx}) y se evita gastar los reintentos.
+     * basicNack sin reencolar. El broker lo dead-letterea a la DLQ de la cola ("&lt;cola&gt;.dlq") y se evita gastar los reintentos.
      * Después de rechazar, el listener debe VOLVER normalmente (no lanzar), o el mensaje se rechazaría dos veces.
      */
     public void rechazar(Channel channel, long deliveryTag, String cola, String motivo) throws IOException {
         channel.basicNack(deliveryTag, false, false);
-        log.warn("[NACK] cola={} tag={} error no recuperable: {} → sin reencolar, va a la DLQ (DLX {})",
-                cola, deliveryTag, motivo, RabbitNames.MANTENIMIENTO_DLX);
+        log.warn("[NACK] cola={} tag={} error no recuperable: {} → sin reencolar, va a la DLQ {}",
+                cola, deliveryTag, motivo, RabbitNames.dlqDe(cola));
     }
 
     /**

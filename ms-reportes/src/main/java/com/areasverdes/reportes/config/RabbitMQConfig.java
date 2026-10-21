@@ -34,7 +34,9 @@ import static com.areasverdes.reportes.config.RabbitNames.*;
  *     ├─ mantenimiento.completado ─→ reportes.mantenimiento.queue
  *     └─ mantenimiento.completado ─→ notificaciones.completado.queue
  *
- *   Mensajes rechazados en cualquiera de las dos colas → areas.mantenimiento.dlx → areas.mantenimiento.dlq
+ *   Cada cola de trabajo tiene SU dead letter queue "<cola>.dlq": los mensajes rechazados salen por
+ *   areas.mantenimiento.dlx (direct) con la routing key "<cola>.dlq" y llegan solo a la DLQ de su cola de origen.
+ *   (Para las 4 colas de este servicio; areas.reportes.queue y su DLQ las declara ms-areas.)
  *
  * Publish/Subscribe de reportes (ms-reportes es productor y también suscriptor):
  *
@@ -44,7 +46,7 @@ import static com.areasverdes.reportes.config.RabbitNames.*;
  *     ├─ reporte.creado.*    ─→ areas.reportes.queue   (la declara ms-areas)
  *     └─ reporte.resuelto.*  ─→ areas.reportes.queue   (segundo binding de la misma cola)
  *
- *   Sus colas también hacen dead-letter al mismo DLX → la DLQ del panel de Mensajería.
+ *   Sus colas también hacen dead-letter al mismo DLX, cada una a su DLQ (panel de Mensajería).
  */
 @Configuration
 public class RabbitMQConfig {
@@ -140,25 +142,61 @@ public class RabbitMQConfig {
         return ExchangeBuilder.directExchange(MANTENIMIENTO_DLX).durable(true).build();
     }
 
+    // Una DLQ por cola de trabajo: "<cola>.dlq", enlazada al DLX con la routing key "<cola>.dlq".
+    // Sin argumentos propios: la retención (TTL / max-length) la fijan las políticas de rabbitmq/definitions.json.
+
     @Bean
-    public Queue mantenimientoDeadLetterQueue() {
-        return QueueBuilder.durable(MANTENIMIENTO_DLQ).build();
+    public Queue reportesMantenimientoDlq() {
+        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_DLQ).build();
     }
 
     @Bean
-    public Binding deadLetterBinding() {
-        return BindingBuilder.bind(mantenimientoDeadLetterQueue())
-                .to(mantenimientoDeadLetterExchange())
-                .with(RK_DEAD_LETTER);
+    public Binding reportesMantenimientoDlqBinding() {
+        return dlqBinding(reportesMantenimientoDlq());
     }
 
-    // ---------- Colas de consumidores (con dead letter hacia el DLX) ----------
+    @Bean
+    public Queue notificacionesCompletadoDlq() {
+        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_DLQ).build();
+    }
+
+    @Bean
+    public Binding notificacionesCompletadoDlqBinding() {
+        return dlqBinding(notificacionesCompletadoDlq());
+    }
+
+    @Bean
+    public Queue cuadrillaPodaDlq() {
+        return QueueBuilder.durable(CUADRILLA_PODA_DLQ).build();
+    }
+
+    @Bean
+    public Binding cuadrillaPodaDlqBinding() {
+        return dlqBinding(cuadrillaPodaDlq());
+    }
+
+    @Bean
+    public Queue auditoriaReportesDlq() {
+        return QueueBuilder.durable(AUDITORIA_REPORTES_DLQ).build();
+    }
+
+    @Bean
+    public Binding auditoriaReportesDlqBinding() {
+        return dlqBinding(auditoriaReportesDlq());
+    }
+
+    /** La routing key del binding es el nombre de la propia DLQ: la cola de origen hace dead-letter con esa misma clave. */
+    private Binding dlqBinding(Queue dlq) {
+        return BindingBuilder.bind(dlq).to(mantenimientoDeadLetterExchange()).with(dlq.getName());
+    }
+
+    // ---------- Colas de consumidores (con dead letter hacia el DLX, cada una a SU DLQ) ----------
 
     @Bean
     public Queue reportesMantenimientoQueue() {
         return QueueBuilder.durable(REPORTES_MANTENIMIENTO_QUEUE)
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(REPORTES_MANTENIMIENTO_DLQ)
                 .build();
     }
 
@@ -166,11 +204,11 @@ public class RabbitMQConfig {
     public Queue notificacionesCompletadoQueue() {
         return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_QUEUE)
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(NOTIFICACIONES_COMPLETADO_DLQ)
                 .build();
     }
 
-    // ---------- Bindings (3) ----------
+    // ---------- Bindings de mantenimientos (3) ----------
 
     @Bean
     public Binding reportesProgramadoBinding() {
@@ -200,13 +238,13 @@ public class RabbitMQConfig {
         return ExchangeBuilder.topicExchange(REPORTES_EVENTS_EXCHANGE).durable(true).build();
     }
 
-    // ---------- Suscriptores propios de ms-reportes (dead letter → la misma DLQ del panel) ----------
+    // ---------- Suscriptores propios de ms-reportes (cada uno con su DLQ, visibles en el panel de Mensajería) ----------
 
     @Bean
     public Queue cuadrillaPodaQueue() {
         return QueueBuilder.durable(CUADRILLA_PODA_QUEUE)
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(CUADRILLA_PODA_DLQ)
                 .build();
     }
 
@@ -214,7 +252,7 @@ public class RabbitMQConfig {
     public Queue auditoriaReportesQueue() {
         return QueueBuilder.durable(AUDITORIA_REPORTES_QUEUE)
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(AUDITORIA_REPORTES_DLQ)
                 .build();
     }
 

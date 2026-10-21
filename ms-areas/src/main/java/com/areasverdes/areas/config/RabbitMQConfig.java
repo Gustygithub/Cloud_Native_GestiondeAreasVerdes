@@ -123,12 +123,30 @@ public class RabbitMQConfig {
         return ExchangeBuilder.directExchange(RabbitNames.MANTENIMIENTO_DLX).durable(true).build();
     }
 
+    /** Dead letter hacia SU propia DLQ (areas.reportes.queue.dlq): la routing key es el nombre de esa DLQ. */
     @Bean
     public Queue areasReportesQueue() {
         return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_QUEUE)
                 .deadLetterExchange(RabbitNames.MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RabbitNames.RK_DEAD_LETTER)
+                .deadLetterRoutingKey(RabbitNames.AREAS_REPORTES_DLQ)
                 .build();
+    }
+
+    /**
+     * La DLQ de la cola la declara su dueño (ms-areas), no ms-reportes: así un mensaje rechazado nunca se
+     * pierde por no haber arrancado el otro servicio (un dead-letter sin binding se descarta en silencio).
+     * Sin argumentos propios; la retención la fija una política de rabbitmq/definitions.json.
+     */
+    @Bean
+    public Queue areasReportesDlq() {
+        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_DLQ).build();
+    }
+
+    @Bean
+    public Binding areasReportesDlqBinding() {
+        return BindingBuilder.bind(areasReportesDlq())
+                .to(mantenimientoDeadLetterExchange())
+                .with(RabbitNames.AREAS_REPORTES_DLQ);
     }
 
     // ---------- Servidor RPC (Request/Reply) ----------

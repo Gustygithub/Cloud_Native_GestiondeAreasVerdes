@@ -48,11 +48,11 @@ class MensajeriaBrokerIT {
         simuladorFalla.setActivo(false);
         amqpAdmin.purgeQueue(RabbitNames.REPORTES_MANTENIMIENTO_QUEUE);
         amqpAdmin.purgeQueue(RabbitNames.NOTIFICACIONES_COMPLETADO_QUEUE);
-        amqpAdmin.purgeQueue(RabbitNames.MANTENIMIENTO_DLQ);
+        dlqAdminService.purgar(); // todas las DLQ (las que aún no existan se tratan como vacías)
     }
 
     private long mensajesEnDlq() {
-        var info = amqpAdmin.getQueueInfo(RabbitNames.MANTENIMIENTO_DLQ);
+        var info = amqpAdmin.getQueueInfo(RabbitNames.REPORTES_MANTENIMIENTO_DLQ);
         return info == null ? 0 : info.getMessageCount();
     }
 
@@ -89,7 +89,7 @@ class MensajeriaBrokerIT {
         assertThat(dlqAdminService.contar()).isEqualTo(1); // sigue ahí: listar no consume
 
         // 3) El monitor ve la DLQ con mensajes.
-        assertThat(monitor.revisar().alertas()).contains("[ALERTA] DLQ con 1 mensajes sin procesar");
+        assertThat(monitor.revisar().alertas()).contains("[ALERTA] DLQ " + RabbitNames.REPORTES_MANTENIMIENTO_DLQ + " con 1 mensajes sin procesar");
 
         // 4) Se desactiva la falla y se reprocesa (vuelve solo a reportes.mantenimiento.queue): el listener
         //    lo aplica y la DLQ queda vacía.
@@ -110,7 +110,7 @@ class MensajeriaBrokerIT {
 
         assertThat(dlqAdminService.purgar()).isEqualTo(1);
         assertThat(dlqAdminService.contar()).isZero();
-        GetResponse nada = rabbitTemplate.execute(ch -> ch.basicGet(RabbitNames.MANTENIMIENTO_DLQ, false));
+        GetResponse nada = rabbitTemplate.execute(ch -> ch.basicGet(RabbitNames.REPORTES_MANTENIMIENTO_DLQ, false));
         assertThat(nada).isNull();
     }
 }

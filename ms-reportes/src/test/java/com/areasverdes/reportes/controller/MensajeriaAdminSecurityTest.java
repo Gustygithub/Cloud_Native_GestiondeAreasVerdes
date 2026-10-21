@@ -24,6 +24,7 @@ import java.net.ConnectException;
 import java.time.Instant;
 import java.util.List;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.never;
@@ -74,7 +75,7 @@ class MensajeriaAdminSecurityTest {
 
     @Test
     void adminPuedeReprocesar() throws Exception {
-        when(dlqAdminService.reprocesar(anyInt())).thenReturn(new ResultadoReproceso(2, 0));
+        when(dlqAdminService.reprocesar(anyInt(), any())).thenReturn(new ResultadoReproceso(2, 0));
 
         mockMvc.perform(post("/api/admin/dlq/reprocesar").param("limit", "50")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Admin"))))
@@ -93,6 +94,47 @@ class MensajeriaAdminSecurityTest {
     }
 
     @Test
+    void sinColaElConteoAbarcaTodasLasDlqYMantieneLosCamposQueLeeElPanel() throws Exception {
+        when(dlqAdminService.contarPorDlq(null)).thenReturn(new java.util.LinkedHashMap<>(
+                java.util.Map.of("reportes.mantenimiento.queue.dlq", 2L)));
+
+        mockMvc.perform(get("/api/admin/dlq/count")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Admin"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cola").value("todas"))
+                .andExpect(jsonPath("$.mensajes").value(2))
+                .andExpect(jsonPath("$.colas['reportes.mantenimiento.queue.dlq']").value(2));
+    }
+
+    @Test
+    void conColaElConteoYLasAccionesSeLimitanAEsaDlq() throws Exception {
+        when(dlqAdminService.contarPorDlq("cuadrilla.poda.queue.dlq")).thenReturn(new java.util.LinkedHashMap<>(
+                java.util.Map.of("cuadrilla.poda.queue.dlq", 4L)));
+        when(dlqAdminService.purgar("cuadrilla.poda.queue.dlq")).thenReturn(4);
+        when(dlqAdminService.reprocesar(10, "cuadrilla.poda.queue.dlq")).thenReturn(new ResultadoReproceso(1, 0));
+        var admin = jwt().authorities(new SimpleGrantedAuthority("ROLE_Admin"));
+
+        mockMvc.perform(get("/api/admin/dlq/count").param("cola", "cuadrilla.poda.queue.dlq").with(admin))
+                .andExpect(jsonPath("$.cola").value("cuadrilla.poda.queue.dlq"))
+                .andExpect(jsonPath("$.mensajes").value(4));
+        mockMvc.perform(post("/api/admin/dlq/reprocesar").param("limit", "10").param("cola", "cuadrilla.poda.queue.dlq").with(admin))
+                .andExpect(jsonPath("$.reprocesados").value(1));
+        mockMvc.perform(delete("/api/admin/dlq").param("cola", "cuadrilla.poda.queue.dlq").with(admin))
+                .andExpect(jsonPath("$.eliminados").value(4));
+    }
+
+    @Test
+    void unaColaDesconocidaDevuelve404() throws Exception {
+        when(dlqAdminService.listar(anyInt(), any())).thenThrow(
+                new com.areasverdes.reportes.mensajeria.DlqNoEncontradaException("otra.queue", List.of("a.dlq")));
+
+        mockMvc.perform(get("/api/admin/dlq").param("cola", "otra.queue")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Admin"))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("otra.queue")));
+    }
+
+    @Test
     void limiteFueraDeRangoDevuelve400() throws Exception {
         mockMvc.perform(get("/api/admin/dlq").param("limit", "0")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Admin"))))
@@ -101,7 +143,7 @@ class MensajeriaAdminSecurityTest {
 
     @Test
     void brokerCaidoDevuelve503() throws Exception {
-        when(dlqAdminService.contar()).thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
+        when(dlqAdminService.contarPorDlq(any())).thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
 
         mockMvc.perform(get("/api/admin/dlq/count")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_Admin"))))

@@ -51,16 +51,27 @@ mensajeria:
   monitor:
     habilitado: ${MENSAJERIA_MONITOR_HABILITADO:true}
     intervalo-ms: 30000          # cada cuánto se revisan las colas
-    umbral-dlq: 0                # alerta si la DLQ tiene MÁS de N mensajes
+    umbral-dlq: 0                # alerta si ALGUNA DLQ tiene MÁS de N mensajes (cada DLQ alerta por separado)
     umbral-acumulacion: 100      # alerta si una cola de trabajo tiene MÁS de N mensajes
     min-consumidores: 1          # alerta si una cola de trabajo tiene MENOS de N consumidores
-    colas-trabajo:               # colas que se vigilan y aparecen en el panel (la DLQ se vigila siempre)
+    colas-trabajo:               # colas que se vigilan y aparecen en el panel (las DLQ de abajo se vigilan siempre)
       - reportes.mantenimiento.queue
       - notificaciones.completado.queue
       - areas.reportes.queue          # suscriptor de ms-areas (reporte.creado.*)
       - cuadrilla.poda.queue          # suscriptor de ms-reportes (reporte.creado.poda)
       - auditoria.reportes.queue      # suscriptor de ms-reportes (reporte.#)
-      - areas.consulta.queue          # servidor RPC de ms-areas (Request/Reply)
+      - areas.consulta.queue          # servidor RPC de ms-areas (Request/Reply; sin DLQ a propósito)
+
+  # Una dead letter queue por cola de trabajo ("<cola>.dlq"). Es la lista que vigila el monitor y que
+  # administra /api/admin/dlq (?cola=<dlq o cola de origen> elige una; sin parámetro, todas).
+  # Deben coincidir con las que declaran RabbitMQConfig (ms-reportes) y la de ms-areas (areas.reportes.queue.dlq).
+  dlq:
+    colas:
+      - reportes.mantenimiento.queue.dlq
+      - notificaciones.completado.queue.dlq
+      - cuadrilla.poda.queue.dlq
+      - auditoria.reportes.queue.dlq
+      - areas.reportes.queue.dlq
 
 security:
   jwt:

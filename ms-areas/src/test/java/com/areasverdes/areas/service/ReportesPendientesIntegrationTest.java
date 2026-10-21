@@ -173,7 +173,8 @@ class ReportesPendientesIntegrationTest {
         assertThat(cola.isDurable()).isTrue();
         assertThat(cola.getArguments())
                 .containsEntry("x-dead-letter-exchange", "areas.mantenimiento.dlx")
-                .containsEntry("x-dead-letter-routing-key", "mantenimiento.dead");
+                // Dead letter hacia SU propia DLQ: la routing key es el nombre de esa DLQ.
+                .containsEntry("x-dead-letter-routing-key", "areas.reportes.queue.dlq");
 
         List<Binding> deLaCola = bindings.stream()
                 .filter(b -> b.getDestination().equals(RabbitNames.AREAS_REPORTES_QUEUE)).toList();
@@ -181,5 +182,23 @@ class ReportesPendientesIntegrationTest {
         // Deben coincidir con los que usa TopicBindingsTest en ms-reportes.
         assertThat(deLaCola).extracting(Binding::getRoutingKey)
                 .containsExactlyInAnyOrder("reporte.creado.*", "reporte.resuelto.*");
+    }
+
+    @Test
+    void laColaDeclaraSuPropiaDlqEnlazadaAlDlxConSuNombreComoRoutingKey() {
+        Queue dlq = colas.stream().filter(q -> q.getName().equals(RabbitNames.AREAS_REPORTES_DLQ)).findFirst().orElseThrow();
+        assertThat(dlq.getName()).isEqualTo("areas.reportes.queue.dlq");
+        assertThat(dlq.isDurable()).isTrue();
+        assertThat(dlq.getArguments()).isEmpty(); // la retención sale de las políticas del broker
+
+        assertThat(bindings).filteredOn(b -> b.getDestination().equals(RabbitNames.AREAS_REPORTES_DLQ))
+                .singleElement()
+                .satisfies(b -> {
+                    assertThat(b.getExchange()).isEqualTo("areas.mantenimiento.dlx");
+                    assertThat(b.getRoutingKey()).isEqualTo("areas.reportes.queue.dlq");
+                });
+        // El servidor RPC sigue SIN dead-letter: sus errores se responden, no se encolan.
+        Queue rpc = colas.stream().filter(q -> q.getName().equals(RabbitNames.AREAS_CONSULTA_QUEUE)).findFirst().orElseThrow();
+        assertThat(rpc.getArguments()).doesNotContainKey("x-dead-letter-exchange");
     }
 }

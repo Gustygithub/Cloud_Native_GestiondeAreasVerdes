@@ -45,7 +45,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class DlqLockConcurrenciaTest {
 
-    private static final String DLQ = "areas.mantenimiento.dlq";
+    private static final String DLQ = "reportes.mantenimiento.queue.dlq";
 
     @Mock private RabbitTemplate rabbitTemplate;
     @Mock private AmqpAdmin amqpAdmin;
@@ -60,17 +60,19 @@ class DlqLockConcurrenciaTest {
 
     private static GetResponse mensaje() {
         AMQP.BasicProperties props = new AMQP.BasicProperties.Builder().contentType("application/json").build();
-        return new GetResponse(new Envelope(1, false, "areas.mantenimiento.dlx", "mantenimiento.dead"),
+        return new GetResponse(new Envelope(1, false, "areas.mantenimiento.dlx", DLQ),
                 props, "{}".getBytes(StandardCharsets.UTF_8), 0);
     }
 
     @Test
     void elConteoNoSeLeeMientrasUnaInspeccionEstaEnCurso() throws Exception {
         DlqLock lock = new DlqLock();
-        DlqAdminService service = new DlqAdminService(rabbitTemplate, amqpAdmin, new ObjectMapper(), lock);
+        // Una sola DLQ configurada: el escenario es el mismo que con varias (el lock cubre toda la operación).
+        DlqProperties dlqProps = new DlqProperties(List.of(DLQ));
+        DlqAdminService service = new DlqAdminService(rabbitTemplate, amqpAdmin, new ObjectMapper(), lock, dlqProps);
         MensajeriaMonitor monitor = new MensajeriaMonitor(amqpAdmin,
                 new MensajeriaMonitorProperties(true, 30000, 0, 100, 1,
-                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), lock, mock(OutboxService.class));
+                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), dlqProps, lock, mock(OutboxService.class));
 
         CountDownLatch inspeccionEnCurso = new CountDownLatch(1);
         CountDownLatch liberarInspeccion = new CountDownLatch(1);
@@ -106,7 +108,7 @@ class DlqLockConcurrenciaTest {
         assertThat(inspeccionEnCurso.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Con la inspección a mitad de camino, el panel pide el conteo y el monitor revisa.
-        Future<Long> conteo = hilos.submit(service::contar);
+        Future<Long> conteo = hilos.submit(() -> service.contar());
         Future<EstadoMensajeria> revision = hilos.submit(monitor::revisar);
         Thread.sleep(300);
 
@@ -120,7 +122,7 @@ class DlqLockConcurrenciaTest {
         assertThat(inspeccion.get(5, TimeUnit.SECONDS)).hasSize(1);
         assertThat(conteo.get(5, TimeUnit.SECONDS)).isEqualTo(1);
         assertThat(revision.get(5, TimeUnit.SECONDS).alertas())
-                .contains("[ALERTA] DLQ con 1 mensajes sin procesar");
+                .contains("[ALERTA] DLQ " + DLQ + " con 1 mensajes sin procesar");
         assertThat(conteoVioMensajeFuera).hasSize(2).containsOnly(false);
     }
 }

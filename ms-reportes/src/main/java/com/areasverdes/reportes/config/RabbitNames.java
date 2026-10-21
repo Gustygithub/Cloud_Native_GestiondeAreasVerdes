@@ -24,10 +24,23 @@ public final class RabbitNames {
     /** Recibe solo completado: notifica a los ciudadanos (simulado). */
     public static final String NOTIFICACIONES_COMPLETADO_QUEUE = "notificaciones.completado.queue";
 
+    // ---------- Dead letter: UNA DLQ por cola de trabajo ----------
+
+    /**
+     * Dead letter exchange (direct) compartido por todas las colas de trabajo. Cada cola hace dead-letter
+     * con SU propia routing key, que es el nombre de su DLQ ("<cola>.dlq"), así que cada DLQ solo recibe
+     * lo que murió en su cola de origen.
+     */
     public static final String MANTENIMIENTO_DLX = "areas.mantenimiento.dlx";
-    public static final String MANTENIMIENTO_DLQ = "areas.mantenimiento.dlq";
-    /** Routing key con la que los mensajes rechazados llegan al DLX. */
-    public static final String RK_DEAD_LETTER = "mantenimiento.dead";
+    public static final String DLQ_SUFIJO = ".dlq";
+
+    public static final String REPORTES_MANTENIMIENTO_DLQ = REPORTES_MANTENIMIENTO_QUEUE + DLQ_SUFIJO;
+    public static final String NOTIFICACIONES_COMPLETADO_DLQ = NOTIFICACIONES_COMPLETADO_QUEUE + DLQ_SUFIJO;
+
+    /** Nombre de la DLQ de una cola de trabajo, y también la routing key con la que esa cola hace dead-letter. */
+    public static String dlqDe(String cola) {
+        return cola + DLQ_SUFIJO;
+    }
 
     // ---------- Publish/Subscribe de reportes (TOPIC exchange) ----------
 
@@ -39,10 +52,15 @@ public final class RabbitNames {
 
     /** Suscriptor: cuadrilla de poda. Solo reportes NUEVOS de categoría PODA. */
     public static final String CUADRILLA_PODA_QUEUE = "cuadrilla.poda.queue";
+    public static final String CUADRILLA_PODA_DLQ = CUADRILLA_PODA_QUEUE + DLQ_SUFIJO;
     public static final String BK_CUADRILLA_PODA = "reporte.creado.poda";
     /** Suscriptor: auditoría. TODOS los eventos de reportes (# = cero o más palabras). */
     public static final String AUDITORIA_REPORTES_QUEUE = "auditoria.reportes.queue";
+    public static final String AUDITORIA_REPORTES_DLQ = AUDITORIA_REPORTES_QUEUE + DLQ_SUFIJO;
     public static final String BK_AUDITORIA = "reporte.#";
+    /** Cola de ms-areas (la declara ms-areas, con su DLQ): acá solo se usa para administrar su DLQ. */
+    public static final String AREAS_REPORTES_QUEUE = "areas.reportes.queue";
+    public static final String AREAS_REPORTES_DLQ = AREAS_REPORTES_QUEUE + DLQ_SUFIJO;
 
     // ---------- Request/Reply (RPC): consulta síncrona de áreas (ms-reportes es el CLIENTE) ----------
 

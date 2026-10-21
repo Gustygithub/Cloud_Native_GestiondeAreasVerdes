@@ -47,7 +47,7 @@ import static org.mockito.Mockito.doThrow;
 class ConfirmacionManualBrokerIT {
 
     private static final String COLA = RabbitNames.AREAS_REPORTES_QUEUE;
-    private static final String DLQ = "areas.mantenimiento.dlq";
+    private static final String DLQ = RabbitNames.AREAS_REPORTES_DLQ;
 
     @MockBean private JwtDecoder jwtDecoder;
     /** Spy: el servicio real, salvo en el reporte cuyo procesamiento se hace fallar a propósito. */

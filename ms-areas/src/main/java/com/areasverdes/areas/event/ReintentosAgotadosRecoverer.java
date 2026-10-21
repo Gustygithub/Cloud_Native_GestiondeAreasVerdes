@@ -27,8 +27,8 @@ public class ReintentosAgotadosRecoverer implements MessageRecoverer {
         String cola = message.getMessageProperties().getConsumerQueue();
         long tag = message.getMessageProperties().getDeliveryTag();
         Throwable raiz = NestedExceptionUtils.getMostSpecificCause(cause);
-        log.error("[DLQ] cola={} tag={} reintentos agotados ({}) → basicNack sin reencolar → DLQ (DLX {})",
-                cola, tag, raiz.getMessage(), RabbitNames.MANTENIMIENTO_DLX);
+        log.error("[DLQ] cola={} tag={} reintentos agotados ({}) → basicNack sin reencolar → DLQ {}",
+                cola, tag, raiz.getMessage(), RabbitNames.dlqDe(cola));
         throw new AmqpRejectAndDontRequeueException("Reintentos agotados: " + raiz.getMessage(), true, cause);
     }
 }
