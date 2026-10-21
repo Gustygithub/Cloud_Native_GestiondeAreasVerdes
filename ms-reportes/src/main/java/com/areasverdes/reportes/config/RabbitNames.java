@@ -7,6 +7,13 @@ package com.areasverdes.reportes.config;
  */
 public final class RabbitNames {
 
+    /**
+     * Container factory con acknowledge-mode MANUAL: la usan los listeners de trabajo, que
+     * confirman (basicAck) o rechazan (basicNack) cada mensaje ellos mismos. El listener RPC
+     * no la usa: sigue en AUTO porque su respuesta se publica al volver el método.
+     */
+    public static final String MANUAL_ACK_CONTAINER_FACTORY = "rabbitManualAckContainerFactory";
+
     public static final String MANTENIMIENTO_EXCHANGE = "areas.mantenimiento.exchange";
 
     public static final String RK_MANTENIMIENTO_PROGRAMADO = "mantenimiento.programado";

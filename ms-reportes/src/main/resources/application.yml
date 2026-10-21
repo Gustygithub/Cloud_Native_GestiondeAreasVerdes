@@ -17,9 +17,12 @@ spring:
       reply-timeout: 3000ms
     listener:
       simple:
+        # AUTO es el modo de la factory por defecto. Los listeners de trabajo usan la factory
+        # "rabbitManualAckContainerFactory" (acknowledge-mode MANUAL, ver RabbitMQConfig): confirman con
+        # basicAck / basicNack ellos mismos y heredan de acá el prefetch y el retry.
         acknowledge-mode: auto
         prefetch: 10
-        # Un mensaje que agota los reintentos NO se reencola: va al DLX → DLQ.
+        # Un mensaje que agota los reintentos NO se reencola: va al DLX → DLQ (lo hace ReintentosAgotadosRecoverer).
         default-requeue-rejected: false
         retry:
           enabled: true

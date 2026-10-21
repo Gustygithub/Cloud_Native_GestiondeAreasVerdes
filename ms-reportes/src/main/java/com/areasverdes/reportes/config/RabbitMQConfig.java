@@ -1,5 +1,7 @@
 package com.areasverdes.reportes.config;
 
+import com.areasverdes.reportes.mensajeria.ReintentosAgotadosRecoverer;
+import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
@@ -10,6 +12,7 @@ import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.retry.MessageRecoverer;
 import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
@@ -78,7 +81,13 @@ public class RabbitMQConfig {
         return template;
     }
 
-    /** Parte de spring.rabbitmq.listener.simple.* (ack, prefetch, retry) y fuerza el converter JSON. */
+    /**
+     * Factory por defecto (acknowledge-mode AUTO, el de spring.rabbitmq.listener.simple.*). Ningún
+     * listener de trabajo de este servicio la usa (todos van con la manual), pero se mantiene como la
+     * factory por defecto de Spring: cualquier @RabbitListener sin containerFactory (p. ej. uno RPC, cuya
+     * respuesta se publica al volver el método) queda en AUTO. Parte de la config de Boot (prefetch,
+     * retry) y fuerza el converter JSON.
+     */
     @Bean
     public SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
             SimpleRabbitListenerContainerFactoryConfigurer configurer,
@@ -88,6 +97,33 @@ public class RabbitMQConfig {
         configurer.configure(factory, connectionFactory);
         factory.setMessageConverter(jsonMessageConverter);
         return factory;
+    }
+
+    /**
+     * Factory de los listeners de trabajo: igual que la anterior (mismo prefetch y mismo retry de
+     * spring.rabbitmq.listener.simple.retry.*) pero con acknowledge-mode MANUAL. Cada listener hace
+     * basicAck al terminar bien y basicNack(requeue=false) ante un error no recuperable. Los errores
+     * recuperables suben al retry y, agotados, a ReintentosAgotadosRecoverer.
+     */
+    @Bean(name = RabbitNames.MANUAL_ACK_CONTAINER_FACTORY)
+    public SimpleRabbitListenerContainerFactory rabbitManualAckContainerFactory(
+            SimpleRabbitListenerContainerFactoryConfigurer configurer,
+            ConnectionFactory connectionFactory,
+            MessageConverter jsonMessageConverter) {
+        SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
+        configurer.configure(factory, connectionFactory);
+        factory.setMessageConverter(jsonMessageConverter);
+        factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
+        return factory;
+    }
+
+    /**
+     * Spring Boot lo toma solo (si hay un único MessageRecoverer) para el retry de los listeners. Reemplaza
+     * al RejectAndDontRequeueRecoverer por defecto, que en MANUAL deja el mensaje sin ack.
+     */
+    @Bean
+    public MessageRecoverer reintentosAgotadosRecoverer() {
+        return new ReintentosAgotadosRecoverer();
     }
 
     // ---------- Exchange principal (mismo que declara ms-areas) ----------

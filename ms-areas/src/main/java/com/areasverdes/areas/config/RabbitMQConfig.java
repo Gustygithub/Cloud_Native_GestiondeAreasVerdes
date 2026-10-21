@@ -1,5 +1,7 @@
 package com.areasverdes.areas.config;
 
+import com.areasverdes.areas.event.ReintentosAgotadosRecoverer;
+import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
@@ -10,6 +12,7 @@ import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.retry.MessageRecoverer;
 import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
@@ -60,6 +63,10 @@ public class RabbitMQConfig {
         return template;
     }
 
+    /**
+     * Factory por defecto (acknowledge-mode AUTO, el de spring.rabbitmq.listener.simple.*): la usa el
+     * servidor RPC (ConsultaAreaRpcServer), cuya respuesta se publica al volver el método.
+     */
     @Bean
     public SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
             SimpleRabbitListenerContainerFactoryConfigurer configurer,
@@ -69,6 +76,33 @@ public class RabbitMQConfig {
         configurer.configure(factory, connectionFactory);
         factory.setMessageConverter(jsonMessageConverter);
         return factory;
+    }
+
+    /**
+     * Factory del listener de trabajo: igual que la anterior (mismo prefetch y mismo retry de
+     * spring.rabbitmq.listener.simple.retry.*) pero con acknowledge-mode MANUAL. El listener hace basicAck al
+     * terminar bien y basicNack(requeue=false) ante un error no recuperable. Los errores recuperables suben al
+     * retry y, agotados, a ReintentosAgotadosRecoverer.
+     */
+    @Bean(name = RabbitNames.MANUAL_ACK_CONTAINER_FACTORY)
+    public SimpleRabbitListenerContainerFactory rabbitManualAckContainerFactory(
+            SimpleRabbitListenerContainerFactoryConfigurer configurer,
+            ConnectionFactory connectionFactory,
+            MessageConverter jsonMessageConverter) {
+        SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
+        configurer.configure(factory, connectionFactory);
+        factory.setMessageConverter(jsonMessageConverter);
+        factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
+        return factory;
+    }
+
+    /**
+     * Spring Boot lo toma solo (si hay un único MessageRecoverer) para el retry de los listeners. Reemplaza
+     * al RejectAndDontRequeueRecoverer por defecto, que en MANUAL deja el mensaje sin ack.
+     */
+    @Bean
+    public MessageRecoverer reintentosAgotadosRecoverer() {
+        return new ReintentosAgotadosRecoverer();
     }
 
     @Bean

@@ -1,9 +1,15 @@
 package com.areasverdes.reportes.event;
 
 import com.areasverdes.reportes.config.RabbitNames;
+import com.areasverdes.reportes.mensajeria.ReintentosAgotadosRecoverer;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
+import org.springframework.amqp.rabbit.listener.AbstractMessageListenerContainer;
+import org.springframework.amqp.rabbit.retry.MessageRecoverer;
+import org.springframework.beans.DirectFieldAccessor;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,5 +70,24 @@ class RabbitContextTest {
         // 2 de mantenimientos + 2 de Pub/Sub.
         assertThat(registry.getListenerContainers()).hasSize(4);
         assertThat(registry.getListenerContainers()).noneMatch(c -> c.isRunning());
+    }
+
+    @Test
+    void losCuatroListenersDeTrabajoConfirmanEnModoManualConRetryYElRecovererPropio() {
+        assertThat(registry.getListenerContainers())
+                .allSatisfy(c -> {
+                    AbstractMessageListenerContainer container = (AbstractMessageListenerContainer) c;
+                    assertThat(container.getAcknowledgeMode()).isEqualTo(AcknowledgeMode.MANUAL);
+                    // El retry de Boot (3 intentos) sigue activo en la factory manual.
+                    assertThat(new DirectFieldAccessor(container).getPropertyValue("adviceChain")).isNotNull();
+                });
+
+        // La factory por defecto (la que usaría un listener RPC) sigue en AUTO.
+        assertThat(context.getBean("rabbitListenerContainerFactory", SimpleRabbitListenerContainerFactory.class)
+                .createListenerContainer().getAcknowledgeMode()).isEqualTo(AcknowledgeMode.AUTO);
+
+        // Un único MessageRecoverer, el propio: Boot lo usa en el retry de ambas factories.
+        assertThat(context.getBeansOfType(MessageRecoverer.class).values())
+                .singleElement().isInstanceOf(ReintentosAgotadosRecoverer.class);
     }
 }
