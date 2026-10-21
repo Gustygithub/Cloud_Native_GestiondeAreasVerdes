@@ -17,15 +17,18 @@ spring:
 server:
   port: ${SERVER_PORT:8083}
 
-# HTTP API de gestión de RabbitMQ (plugin rabbitmq_management, puerto 15672). AmqpAdmin no sabe
+# HTTP API de gestión de RabbitMQ (plugin rabbitmq_management). AmqpAdmin no sabe
 # LISTAR colas/exchanges/bindings; para los GET se consulta esta API con basic auth.
-# guest/guest SOLO sirve en desarrollo local. En la nube: definir RABBITMQ_MGMT_USER y
-# RABBITMQ_MGMT_PASSWORD propios y no exponer públicamente el puerto 15672 (ver README).
+# En el clúster de 2 nodos, apuntar RABBITMQ_MGMT_URL a CUALQUIERA de los dos (rabbit1: http://localhost:15672,
+# rabbit2: http://localhost:15673): ven los mismos recursos. Es UN nodo, sin failover automático: si cae,
+# cambiar la variable y reiniciar. Las operaciones de escritura (AMQP) sí usan la lista de los dos nodos.
+# guest/guest SOLO sirve en desarrollo local. En la nube: definir RABBITMQ_MGMT_USER / RABBITMQ_MGMT_PASSWORD
+# (o RABBITMQ_USER / RABBITMQ_PASSWORD) propios y no exponer públicamente el puerto 15672 (ver README).
 rabbitmq:
   management:
     url: ${RABBITMQ_MGMT_URL:http://localhost:15672}
-    user: ${RABBITMQ_MGMT_USER:guest}
-    password: ${RABBITMQ_MGMT_PASSWORD:guest}
+    user: ${RABBITMQ_MGMT_USER:${RABBITMQ_USER:guest}}
+    password: ${RABBITMQ_MGMT_PASSWORD:${RABBITMQ_PASSWORD:guest}}
     vhost: ${RABBITMQ_VHOST:/}
     timeout-ms: 5000
 

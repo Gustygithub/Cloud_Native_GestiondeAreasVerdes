@@ -18,7 +18,7 @@ Cloud_Native_GestiondeAreasVerdes/
   ms-rabbit-admin/ Microservicio administrador de RabbitMQ: colas, exchanges y bindings por REST
                    (Spring Boot 3, puerto 8083, sin base de datos)
   frontend/        Angular 19 + @azure/msal-angular
-  docker-compose.yml   RabbitMQ 4.2 (broker de mensajería, solo desarrollo local)
+  docker-compose.yml   Clúster RabbitMQ de 2 nodos (rabbit1 + rabbit2, solo desarrollo local); variables en .env.example
 ```
 
 ## Arquitectura de microservicios
@@ -487,13 +487,65 @@ trabajo (`reportes.mantenimiento.queue`, `notificaciones.completado.queue`, `cua
 docker compose up -d
 ```
 
-Levanta `rabbitmq:4.2-management` (AMQP en `5672`, panel en `15672`, usuario/clave
-`guest`/`guest`, datos en el volumen `rabbitmq_data`) e importa al arrancar
-`rabbitmq/definitions.json` (usuario `guest` + políticas de retención, ver
-[Retención](#políticas-de-retención)). Esperá a que `docker compose ps`
-lo muestre como `healthy`. La topología la crea ms-reportes al conectarse, así que
-**arrancá ms-reportes antes de publicar**: si el exchange no tiene colas enlazadas, los
-mensajes se descartan.
+Levanta el **clúster de 2 nodos** `rabbit1` + `rabbit2` (`rabbitmq:4.2-management`; ver
+[Clúster de 2 nodos](#clúster-de-2-nodos)): AMQP en `5672` y `5673`, panel en `15672` y `15673`,
+usuario/clave desde `.env` (por defecto `guest`/`guest`, solo local). Esperá a que `docker compose ps` muestre
+ambos como `healthy`. Las colas las crean los servicios al conectarse, así que **arrancá ms-reportes y ms-areas
+antes de publicar**: si el exchange no tiene colas enlazadas, los mensajes se descartan.
+
+## Clúster de 2 nodos
+
+`docker-compose.yml` define `rabbit1` y `rabbit2` con hostnames fijos, la misma cookie de Erlang, volúmenes
+propios y healthcheck. [`rabbitmq/cluster-entrypoint.sh`](rabbitmq/cluster-entrypoint.sh) hace que `rabbit2` ejecute
+`stop_app` / `join_cluster rabbit@rabbit1` / `start_app` (no repite el join si ya es miembro) y que **ambos** nodos
+importen las políticas de `rabbitmq/definitions.json`. El usuario lo crea la imagen desde `RABBITMQ_USER` /
+`RABBITMQ_PASSWORD`. Las colas de trabajo, las 5 DLQ y la cola RPC son **quorum** (2 réplicas).
+
+```bash
+cp .env.example .env            # opcional en local; en la nube CAMBIAR usuario, clave y cookie
+docker compose down -v          # SOLO si ya tenías el broker anterior: hay que recrear contenedores y volúmenes
+docker compose up -d && docker compose ps
+```
+
+**Demostrarlo**: `docker compose exec rabbit1 rabbitmqctl cluster_status` (2 nodos en *Running Nodes*);
+consolas http://localhost:15672 y http://localhost:15673 (*Overview → Nodes* lista los dos);
+`docker compose exec rabbit1 rabbitmqctl list_queues name type members online leader` (todas `quorum` con
+`[rabbit@rabbit1, rabbit@rabbit2]`). Los servicios usan `RABBITMQ_ADDRESSES` (por defecto
+`localhost:5672,localhost:5673`) y reconectan al otro nodo; ms-rabbit-admin consulta la API de gestión de UN nodo
+(`RABBITMQ_MGMT_URL`, `http://localhost:15673` para rabbit2).
+
+**Credenciales en la nube**: `guest`/`guest` es solo para local. Definir `RABBITMQ_USER`, `RABBITMQ_PASSWORD` y
+`RABBITMQ_ERLANG_COOKIE` propios (`.env` está en `.gitignore`) y **no exponer 5672 ni 15672 al público**.
+
+### Decisiones sobre colas quorum (verificadas contra el broker)
+
+- **Políticas**: `message-ttl` y `max-length` de `retencion-trabajo` / `retencion-dlq` siguen aplicando a colas quorum
+  (TTL por política probado: el mensaje vence y llega a la DLQ).
+- **`delivery-limit` en las DLQ**: en una cola quorum cada reencolado cuenta como entrega y pasado el límite
+  (20 por defecto) el mensaje se descarta. `DlqAdminService` inspecciona con `basicGet` + `basicNack(requeue=true)`; sin
+  remedio, un mensaje desaparecía antes de ~40 inspecciones. **Se eligió** `delivery-limit: -1` en `retencion-dlq` (las
+  DLQ siguen replicadas). `ClusterBrokerIT` inspecciona 60 veces y comprueba que el mensaje sigue ahí (falla sin la política).
+- **Cola RPC** (`areas.consulta.queue`): también quorum; es compatible (el `expiration` por mensaje vence igual; probado con
+  `AreasRpcBrokerIT` con y sin ms-areas).
+- **Contadores con retraso**: en colas quorum los conteos (`getQueueInfo`, `rabbitmqctl list_queues`) se actualizan con
+  unos segundos de retraso; el panel puede mostrar un valor ligeramente atrasado.
+
+### ⚠ Tolerancia a fallos con 2 nodos: lo que realmente pasa
+
+Probado apagando `rabbit2` (`docker compose stop rabbit2`): **con un solo nodo vivo las colas quorum no tienen mayoría
+(2 de 2)**. La conexión AMQP y `queueDeclarePassive` funcionan, pero las publicaciones **no se confirman** y la API de
+gestión de `rabbit1` se cuelga. No se pierde nada: al volver `rabbit2` todo se recupera y se confirma de nuevo (el
+outbox de ms-areas/ms-reportes reintenta lo no confirmado). Es decir, **2 nodos dan réplica de los datos, no
+disponibilidad ante la caída de un nodo**; para eso hace falta un tercer nodo (mayoría 2 de 3). No se agregó por no estar
+en el alcance pedido.
+
+### Pendiente (retomar)
+
+- Terminar de actualizar el resto del README: referencias a `RABBITMQ_URL`, a "usuario guest en definitions.json" y a
+  `rabbitmq_data` (secciones Retención, Producción y ms-rabbit-admin) para que hablen de `RABBITMQ_ADDRESSES`, del script y de `rabbit1_data`/`rabbit2_data`.
+- Faltan Dockerfiles / compose de los microservicios y del frontend (no existen en el repo).
+- Decidir si se agrega un 3.er nodo para tolerancia real.
+- Los ITs que dejan listeners vivos se corren de a uno (`-Dtest=<IT>`).
 
 ### Probar el flujo de punta a punta
 
@@ -632,7 +684,7 @@ cambiar en caliente sin tocar las colas ni el código. Están en
   definiciones para cargar, RabbitMQ **no** crea el usuario por defecto.
 
 Ver las políticas: panel → *Admin → Policies*, o
-`docker exec areasverdes-rabbitmq rabbitmqctl list_policies`.
+`docker compose exec rabbit1 rabbitmqctl list_policies`.
 
 #### Aplicar un cambio de política sin recrear el contenedor
 
@@ -641,7 +693,7 @@ levantado cuando se agregaron las colas de [Publish/Subscribe](#publishsubscribe
 de `retencion-trabajo`, aplicalo en caliente (mismo nombre de política = se reemplaza):
 
 ```bash
-docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+docker compose exec rabbit1 rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
 ```
 
 Verificalo con `rabbitmqctl list_queues name policy`: las 5 colas de trabajo deben mostrar
@@ -653,7 +705,7 @@ sobre las existentes sin `PRECONDITION_FAILED`.
 1. Bajá el TTL de `retencion-trabajo` a 30 s (desde el panel, *Admin → Policies →
    retencion-trabajo*, cambiando `message-ttl` a `30000`, o por consola):
    ```bash
-   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
+   docker compose exec rabbit1 rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
    ```
 2. **Detené ms-reportes** (Ctrl+C) para que nadie consuma la cola.
 3. Programá un mantenimiento desde el Panel Admin (ms-areas publica igual: no depende de ms-reportes).
@@ -663,9 +715,9 @@ sobre las existentes sin `PRECONDITION_FAILED`.
    motivo **Expirado (TTL)**. Con *Reprocesar todos* se aplica normalmente.
 6. **Restaurá la política** (24 h):
    ```bash
-   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+   docker compose exec rabbit1 rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
    ```
-   También se restaura sola con `docker compose restart rabbitmq` (vuelve a importar
+   También se restaura sola con `docker compose restart rabbit1 rabbit2` (vuelve a importar
    `definitions.json`).
 
 ### Alertas
@@ -1192,7 +1244,7 @@ Requisitos: ms-areas, ms-reportes y el frontend **con este código**, sesión de
 
 1. **Broker caído → nada se pierde.**
    ```bash
-   docker compose stop rabbitmq
+   docker compose stop rabbit1 rabbit2
    ```
    Programá un mantenimiento desde el Panel Admin.
    - Se guarda **sin error** (el usuario no se entera de que el broker está caído).
@@ -1203,7 +1255,7 @@ Requisitos: ms-areas, ms-reportes y el frontend **con este código**, sesión de
      eventos pendientes hace más de 1 minuto`.
 2. **Broker de vuelta → se envía solo.**
    ```bash
-   docker compose start rabbitmq
+   docker compose start rabbit1 rabbit2
    ```
    En segundos (ciclo de 2 s, una vez que el broker acepta conexiones):
    - ms-areas: `[OUTBOX] Conexión con el broker restablecida`, `[CONFIRM] Broker confirmó
