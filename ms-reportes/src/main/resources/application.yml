@@ -26,6 +26,50 @@ spring:
           max-attempts: 3
           initial-interval: 1000ms
           multiplier: 2
+  # Apache Kafka: plataforma de streaming que COMPLEMENTA a RabbitMQ (no reemplaza DLQ/outbox/RPC).
+  # ms-reportes produce areasverdes.reportes.eventos y consume areasverdes.mantenimientos.eventos
+  # (group reportes-auditoria). Ver KafkaConfig y KafkaTopics.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    client-id: ms-reportes
+    producer:
+      acks: all                  # el líder espera a todas las réplicas in-sync (min.insync.replicas=2)
+      retries: 10
+      batch-size: 32768
+      compression-type: lz4
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        enable.idempotence: true                       # sin duplicados por reintento del productor
+        max.in.flight.requests.per.connection: 5       # máximo compatible con idempotencia (mantiene orden)
+        delivery.timeout.ms: 120000
+        request.timeout.ms: 30000
+        linger.ms: 10
+        # Espera máxima de metadata en send() con el clúster caído. Corre en el hilo propio del relay
+        # (nunca en el hilo HTTP ni en el consumidor RabbitMQ) y tras un fallo se abre el circuito.
+        max.block.ms: ${KAFKA_MAX_BLOCK_MS:2000}
+        spring.json.add.type.headers: false            # los paquetes de los DTO difieren entre servicios
+    consumer:
+      group-id: reportes-auditoria
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 100
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        spring.json.use.type.headers: false
+        spring.json.value.default.type: com.areasverdes.reportes.messaging.kafka.MantenimientoKafkaEvent
+        spring.json.trusted.packages: "com.areasverdes.*"
+        isolation.level: read_committed
+        session.timeout.ms: 45000
+        heartbeat.interval.ms: 3000
+        max.poll.interval.ms: 300000
+        partition.assignment.strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+    listener:
+      ack-mode: record           # commit del offset tras procesar cada registro
+      concurrency: 2
+      missing-topics-fatal: false
 
 # Transactional Outbox: los eventos se guardan con el cambio de datos y OutboxRelay los publica,
 # marcándolos ENVIADO solo con el confirm del broker (ver README "Ack del productor y Transactional Outbox").
@@ -71,6 +115,20 @@ security:
 app:
   areas:
     consulta-modo: ${AREAS_CONSULTA_MODO:rabbit}
+  # Kafka: con habilitado=false no se declaran tópicos ni se crean listeners y el productor omite
+  # el envío (la app arranca sin clúster). Réplicas/min-isr por propiedad (tests: 1).
+  kafka:
+    habilitado: ${KAFKA_HABILITADO:true}
+    topicos:
+      replicas: ${KAFKA_TOPICOS_REPLICAS:3}
+      min-isr: ${KAFKA_TOPICOS_MIN_ISR:2}
+    productor:                   # envío de reportes.eventos (best effort, ver ReporteKafkaProducer)
+      capacidad-cola: 1000       # eventos en espera del hilo de publicación; si se llena se descartan
+      pausa-tras-fallo-ms: 10000 # tras un fallo síncrono (metadata) se omiten envíos este tiempo
+    reintentos:                  # DefaultErrorHandler: 1 s, 2 s, 4 s y luego al DLT
+      intervalo-inicial-ms: 1000
+      multiplicador: 2.0
+      maximo: 3
 
 # URL del microservicio de áreas (validación en modo http).
 services:
