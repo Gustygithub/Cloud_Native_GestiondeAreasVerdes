@@ -55,6 +55,13 @@
             <artifactId>spring-boot-starter-amqp</artifactId>
         </dependency>
 
+        <!-- Streaming con Apache Kafka: complementa a RabbitMQ (no lo reemplaza).
+             Publica eventos de mantenimiento y consume el stream de reportes (analítica histórica). -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
+
         <!-- Resiliencia para la llamada saliente a ms-reportes (retry + circuit breaker). -->
         <dependency>
             <groupId>io.github.resilience4j</groupId>
@@ -81,6 +88,12 @@
         <dependency>
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Broker Kafka embebido para los tests de integración (sin Docker). -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka-test</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
