@@ -1,3 +1,11 @@
 .vscode/
 backend/
 .DS_Store
+
+# Artefactos de build y dependencias
+target/
+node_modules/
+dist/
+.angular/
+.idea/
+*.log

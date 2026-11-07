@@ -2,12 +2,16 @@
 
 Proyecto del Parcial I (DSY1107 — Desarrollo Cloud Native I). Sistema de gestión de
 áreas verdes municipales (plazas, parques, jardines) con arquitectura cloud-native:
-frontend **Angular** + **tres microservicios** Spring Boot (dos de negocio y uno que
-administra RabbitMQ), autenticación vía Azure AD (Microsoft Entra ID) con **MSAL**,
-protegidos con **API Gateway**, y despliegue en la nube.
+frontend **Angular** + **cinco microservicios** Spring Boot (dos de negocio, uno que
+administra RabbitMQ, uno de métricas en tiempo real sobre Apache Kafka y uno que administra
+Kafka), autenticación vía Azure AD (Microsoft Entra ID) con **MSAL**, protegidos con
+**API Gateway**, y despliegue en la nube. La mensajería combina **RabbitMQ** (comandos, RPC,
+Pub/Sub, DLQ) con **Apache Kafka** (streaming de eventos, analítica y replay; ver
+[Streaming con Apache Kafka](#streaming-con-apache-kafka)).
 
-> Paquetes Java: `com.areasverdes.areas` (ms-areas), `com.areasverdes.reportes` (ms-reportes)
-> y `com.areasverdes.rabbitadmin` (ms-rabbit-admin).
+> Paquetes Java: `com.areasverdes.areas` (ms-areas), `com.areasverdes.reportes` (ms-reportes),
+> `com.areasverdes.rabbitadmin` (ms-rabbit-admin), `com.areasverdes.metricas` (ms-metricas)
+> y `com.areasverdes.kafkaadmin` (ms-kafka-admin).
 
 ## Estructura
 
@@ -17,24 +21,37 @@ Cloud_Native_GestiondeAreasVerdes/
   ms-reportes/     Microservicio de Reportes + Ciudadanos      (Spring Boot 3, puerto 8081)
   ms-rabbit-admin/ Microservicio administrador de RabbitMQ: colas, exchanges y bindings por REST
                    (Spring Boot 3, puerto 8083, sin base de datos)
+  ms-metricas/     Métricas en tiempo real calculadas desde los streams de Kafka: REST + SSE y
+                   simulador de carga (Spring Boot 3, puerto 8084, sin base de datos)
+  ms-kafka-admin/  Microservicio administrador de Kafka: tópicos, configs y consumer groups por REST
+                   (Spring Boot 3, puerto 8085, sin base de datos)
   frontend/        Angular 19 + @azure/msal-angular
-  docker-compose.yml   RabbitMQ 4.2 (broker de mensajería, solo desarrollo local)
+  docker-compose.yml        RabbitMQ 4.2 (broker de mensajería, solo desarrollo local)
+  docker-compose-kafka.yml  ZooKeeper + 3 brokers Kafka + kafka-init + Kafka UI (solo desarrollo local)
+  scripts/kafka/            Scripts replicables: crear tópicos, describir clúster/lag, cambiar config, reset de offsets
 ```
 
 ## Arquitectura de microservicios
 
-Tres microservicios **independientes**. Dos son de negocio, cada uno con su propia base de
-datos y sus propias responsabilidades (RNF05 / RNF07); el tercero, `ms-rabbit-admin`, es el
-**microservicio administrador de RabbitMQ**: no tiene base de datos y administra la topología
-del broker (colas, exchanges y bindings; ver
-[Microservicio administrador de RabbitMQ](#microservicio-administrador-de-rabbitmq)). Los tres
-son **OAuth2 Resource Server** que validan el mismo JWT de Azure AD:
+Cinco microservicios **independientes**. Dos son de negocio, cada uno con su propia base de
+datos y sus propias responsabilidades (RNF05 / RNF07); `ms-rabbit-admin` es el
+**microservicio administrador de RabbitMQ** y administra la topología del broker (colas,
+exchanges y bindings; ver
+[Microservicio administrador de RabbitMQ](#microservicio-administrador-de-rabbitmq)),
+`ms-metricas` calcula métricas en tiempo real sobre Kafka y `ms-kafka-admin` administra Kafka
+(ninguno de estos tres tiene base de datos). Los cinco son **OAuth2 Resource Server** que
+validan el mismo JWT de Azure AD:
 
 | Microservicio | Entidades propias | Rutas que atiende |
 |---|---|---|
 | **ms-areas** | `AreaVerde`, `Mantenimiento` | `/api/areas-verdes/**`, `/api/mantenimientos/**` |
 | **ms-reportes** | `Ciudadano`, `Reporte` | `/api/reportes/**` |
 | **ms-rabbit-admin** (administrador de RabbitMQ) | ninguna (sin base de datos; administra colas, exchanges y bindings del broker) | `/api/admin/queues/**`, `/api/admin/exchanges/**`, `/api/admin/bindings/**` |
+| **ms-metricas** (métricas en tiempo real) | ninguna (estado en memoria + tópico compactado `areasverdes.metricas.area`) | `/api/metricas/**` (REST, SSE y simulador) |
+| **ms-kafka-admin** (administrador de Kafka) | ninguna (sin base de datos; administra tópicos y consumer groups vía `AdminClient`) | `/api/kafka/cluster`, `/api/kafka/topics/**`, `/api/kafka/consumer-groups/**` |
+
+ms-areas y ms-reportes además **producen y consumen streams de Kafka** (auditoría y analítica
+por área) sin tocar sus flujos de RabbitMQ; ver [Streaming con Apache Kafka](#streaming-con-apache-kafka).
 
 **Comunicación entre servicios (cross-service):** como los datos están repartidos, hay
 dos referencias por ID (no relaciones JPA): una se resuelve con una consulta **síncrona**
@@ -85,7 +102,7 @@ el área vuelve a `ACTIVA` y sus reportes asociados pasan a `RESUELTO`. Un área
 
 ## Seguridad (lo crítico de la rúbrica)
 
-- **Ambos microservicios** son **OAuth2 Resource Server**: validan el JWT de cada
+- **Los cinco microservicios** son **OAuth2 Resource Server**: validan el JWT de cada
   request (`Authorization: Bearer <token>`) contra las claves públicas del tenant de
   Azure AD — firma, issuer, expiración (`NimbusJwtDecoder` vía `issuer-uri`) y
   **audiencia** (validador custom `AudienceValidator`).
@@ -103,8 +120,8 @@ Cada microservicio levanta por defecto con perfil `local` (H2 en memoria, sin BD
 pero **sí necesita un tenant real de Entra** para crear el `JwtDecoder` al bootear: al
 arrancar descarga `<issuer>/.well-known/openid-configuration`, así que un issuer mal
 escrito hace fallar el arranque (no el primer request).
-Primero el broker de mensajería y después los tres microservicios (uno por terminal) y el
-frontend. `ms-rabbit-admin` es el microservicio administrador de RabbitMQ y forma parte de la
+Primero los brokers (RabbitMQ y Kafka), después los cinco microservicios (uno por terminal) y
+el frontend. `ms-rabbit-admin` es el microservicio administrador de RabbitMQ y forma parte de la
 solución: el flujo de mensajería entre `ms-areas` y `ms-reportes` funciona sin él, pero es el
 componente que crea y elimina colas, exchanges y bindings (ver
 [su sección](#microservicio-administrador-de-rabbitmq)):
@@ -112,6 +129,10 @@ componente que crea y elimina colas, exchanges y bindings (ver
 ```bash
 # Terminal 0 — RabbitMQ (raíz del repo)
 docker compose up -d
+
+# Terminal 0b — Apache Kafka: ZooKeeper + 3 brokers + kafka-init + Kafka UI (raíz del repo)
+docker compose -f docker-compose-kafka.yml up -d
+docker compose -f docker-compose-kafka.yml ps -a kafka-init   # debe decir 'Exited (0)'
 
 # Terminal 1 — ms-reportes (puerto 8081)
 cd ms-reportes
@@ -131,15 +152,35 @@ export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.c
 export AZURE_API_CLIENT_ID=40ef3baa-b1f3-4edb-873f-2e39d821fa62
 mvn spring-boot:run
 
-# Terminal 4 — frontend
+# Terminal 4 — ms-metricas, métricas en tiempo real sobre Kafka (puerto 8084)
+cd ms-metricas
+export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
+export AZURE_API_CLIENT_ID=40ef3baa-b1f3-4edb-873f-2e39d821fa62
+mvn spring-boot:run
+
+# Terminal 5 — ms-kafka-admin, administrador de Kafka (puerto 8085)
+cd ms-kafka-admin
+export AZURE_ISSUER_URI=https://5e8879be-9f66-466a-8706-2a4acaa1d3b4.ciamlogin.com/5e8879be-9f66-466a-8706-2a4acaa1d3b4/v2.0
+export AZURE_API_CLIENT_ID=40ef3baa-b1f3-4edb-873f-2e39d821fa62
+mvn spring-boot:run
+
+# Terminal 6 — frontend
 cd frontend
 npm install
 npm start
 ```
 
-`mvn test` **no** necesita Azure ni RabbitMQ: los tests reemplazan el `JwtDecoder` real y
-el `RabbitTemplate` por mocks, y los listeners no arrancan
-(`src/test/resources/application.properties`), así que corren aislados.
+Conviene levantar Kafka (Terminal 0b) **antes** que ms-reportes y ms-areas: ambos publican y
+consumen streams de Kafka (bootstrap por defecto `localhost:9092,localhost:9093,localhost:9094`,
+variable `KAFKA_BOOTSTRAP_SERVERS`). Si Kafka no está, el negocio y RabbitMQ siguen funcionando
+(ver [Productores](#productores-cuándo-publica-cada-servicio)); con `KAFKA_HABILITADO=false` un
+servicio no crea listeners ni tópicos y sus productores solo registran en el log.
+
+`mvn test` **no** necesita Azure, RabbitMQ ni el clúster Kafka de Docker: los tests reemplazan
+el `JwtDecoder` real y el `RabbitTemplate` por mocks, y los de Kafka
+(`KafkaStreamingIntegrationTest`, `KafkaMensajeriaIntegracionTest`, `KafkaMetricasIntegrationTest`,
+`KafkaAdminIntegracionTest`) usan el broker embebido de `spring-kafka-test` (RF 1), así que corren
+aislados.
 
 ### Modo demo del frontend (para probar sin Azure)
 
@@ -333,6 +374,19 @@ curl -i http://localhost:8081/api/reportes -H "Authorization: Bearer <access-tok
 | PATCH | `/api/mantenimientos/{id}/estado` | Admin | Al completar, resuelve reportes y reactiva el área |
 
 Ambos exponen `GET /api/health` (público) para el health check del API Gateway.
+
+**Consultas alimentadas por Kafka en ms-areas y ms-reportes** (solo Admin)
+
+| Método | Ruta | Servicio | Descripción |
+|---|---|---|---|
+| GET | `/api/areas-verdes/estadisticas` | ms-areas | Estadística histórica de todas las áreas (grupo `areas-reportes-sync`) |
+| GET | `/api/areas-verdes/{id}/estadisticas` | ms-areas | Estadística de un área: `reportesRecibidosTotal`, `reportesResueltosTotal`, `ultimoReporteEn`, ... |
+| GET | `/api/reportes/auditoria-mantenimientos?limit=50` | ms-reportes | Últimos registros de auditoría de mantenimientos (grupo `reportes-auditoria`; `limit` entre 1 y 200) |
+
+**ms-metricas** (`/api/metricas`, puerto 8084, solo Admin) y **ms-kafka-admin** (`/api/kafka`,
+puerto 8085, solo Admin): ver sus tablas en [ms-metricas](#ms-metricas-métricas-en-tiempo-real) y
+[ms-kafka-admin](#ms-kafka-admin-microservicio-administrador-de-kafka). Ambos exponen también
+`GET /api/health` (público).
 
 ## Mensajería con RabbitMQ
 
@@ -1310,6 +1364,611 @@ Otros tests verifican que un origen de `security.cors.allowed-origins` recibe
 `POST /queues` es idempotente con los mismos argumentos y da 409 con argumentos distintos.
 Un test adicional verifica que ningún controller importa `org.springframework.amqp` ni `com.rabbitmq`.
 
+## Streaming con Apache Kafka
+
+Kafka **complementa** a RabbitMQ, no lo reemplaza: RabbitMQ sigue resolviendo los comandos
+entre servicios (mantenimiento programado/completado → estado de los reportes), el RPC de
+consulta de áreas, el Pub/Sub de reportes, la DLQ y su outbox con publisher confirms. Kafka
+aporta un **log de eventos particionado, replicado y re-leíble** que varios consumer groups leen
+de forma independiente para métricas en tiempo real, analítica histórica y auditoría.
+
+### Por qué Kafka además de RabbitMQ
+
+| | RabbitMQ (ya en el proyecto) | Apache Kafka (esta sección) |
+|---|---|---|
+| Modelo | Colas de trabajo: el mensaje se **borra** al confirmarse | Log append-only: el mensaje **queda** según la retención y cada grupo lleva su propio offset |
+| Para qué se usa aquí | Comandos (`reportes.mantenimiento.queue`), RPC (`areas.consulta.queue`), Pub/Sub con routing keys, DLQ con `x-death` | Streams `areasverdes.reportes.eventos` y `areasverdes.mantenimientos.eventos`, snapshot compactado por área |
+| Varios lectores del mismo evento | Una cola por suscriptor + binding | Un **consumer group** por lector, sin copiar el mensaje (`metricas-tiempo-real`, `areas-reportes-sync`, `reportes-auditoria`) |
+| Replay | No (salvo republicar) | Sí: reset de offsets (`earliest`, offset, timestamp) dentro de la retención |
+| Orden | Por cola | Por **partición**; con key = `areaVerdeId`, orden garantizado por área |
+| Escalado del consumo | Competing consumers sobre una cola | Particiones repartidas entre las instancias del grupo (paralelismo máx. = particiones) |
+| Enrutamiento | Rico (direct/topic/fanout/headers) | Por tópico + key (el consumidor filtra) |
+| Durabilidad en este repo | Colas durables + outbox con confirms | RF 3, `min.insync.replicas` 2, `acks=all`, idempotencia |
+
+Regla usada en el proyecto: **lo que "hay que hacer"** (un comando que cambia estado en otro
+servicio, una pregunta con respuesta) va por RabbitMQ; **lo que "pasó"** (hechos que interesan a
+varios lectores, que se quieren recontar o reprocesar) va por Kafka. Un mismo cambio de negocio
+puede generar ambos mensajes sin que uno dependa del otro.
+
+```mermaid
+flowchart LR
+  subgraph PROD["Productores"]
+    REP["ms-reportes<br/>ReporteService → ReporteKafkaEventRelay (AFTER_COMMIT) → ReporteKafkaProducer"]
+    ARE["ms-areas<br/>MantenimientoService → MantenimientoKafkaProducer → kafka_outbox_evento → KafkaOutboxRelay"]
+    SIM["ms-metricas<br/>SimuladorEventosService (origen=simulador, áreas 9001-9005)"]
+    SNP["ms-metricas<br/>SnapshotMetricasPublisher"]
+  end
+  subgraph K["Clúster Kafka: 3 brokers, RF 3, min.insync.replicas 2"]
+    T1[("areasverdes.reportes.eventos<br/>6 particiones, 7 días")]
+    T2[("areasverdes.mantenimientos.eventos<br/>3 particiones, 30 días")]
+    T3[("areasverdes.metricas.area<br/>3 particiones, compact")]
+    D1[("areasverdes.reportes.eventos.DLT<br/>6 particiones, 14 días")]
+    D2[("areasverdes.mantenimientos.eventos.DLT<br/>3 particiones, 14 días")]
+  end
+  REP -->|"key=areaVerdeId"| T1
+  SIM --> T1
+  SIM --> T2
+  ARE -->|"key=areaVerdeId"| T2
+  SNP -->|"key=areaVerdeId"| T3
+  T1 -->|"grupo areas-reportes-sync"| GA["ms-areas<br/>ReporteKafkaListener → EstadisticaAreaService"]
+  T1 -->|"grupo metricas-tiempo-real"| GM["ms-metricas<br/>ReporteEventosListener / MantenimientoEventosListener → MetricasService"]
+  T2 -->|"grupo metricas-tiempo-real"| GM
+  T2 -->|"grupo reportes-auditoria"| GR["ms-reportes<br/>MantenimientoKafkaListener → AuditoriaMantenimientoService"]
+  T3 -->|"sin grupo: lee todo"| TS["ms-metricas<br/>TablaSnapshotsMetricas"]
+  GA -.->|"error no reintentable o reintentos agotados"| D1
+  GM -.-> D1
+  GM -.-> D2
+  GR -.-> D2
+  D1 -->|"grupo areas-dlt"| DLA["ms-areas ReporteDltListener"]
+  D2 -->|"grupo reportes-dlt"| DLR["ms-reportes MantenimientoDltListener"]
+  D1 -->|"grupo metricas-dlt"| DLM["ms-metricas DltListener"]
+  D2 -->|"grupo metricas-dlt"| DLM
+  GM --> SSE["MetricasStreamService<br/>GET /api/metricas/stream (SSE)"]
+  SSE --> FE1["Frontend /admin/metricas"]
+  FE2["Frontend /admin/kafka"] --> KA["ms-kafka-admin :8085<br/>AdminClient"]
+  KA --> K
+  UI["Kafka UI :8090<br/>(solo lectura)"] --> K
+  ARE <-->|"comandos, RPC, Pub/Sub (RabbitMQ, sin cambios)"| REP
+```
+
+| Pieza | Dónde |
+|---|---|
+| Clúster local | [`docker-compose-kafka.yml`](docker-compose-kafka.yml) |
+| Creación/verificación de tópicos | [`scripts/kafka/crear-topicos.sh`](scripts/kafka/crear-topicos.sh) (servicio `kafka-init`) y beans `NewTopic`: `KafkaAdmin.NewTopics` (`topicosAreasVerdes`) en el `KafkaConfig` de ms-areas, `KafkaConfig.TopicosConfig` en ms-reportes y [`KafkaTopicosConfig`](ms-metricas/src/main/java/com/areasverdes/metricas/config/KafkaTopicosConfig.java) en ms-metricas |
+| Nombres de tópicos y grupos | `KafkaTopics` en [ms-areas](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/KafkaTopics.java) y [ms-reportes](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/KafkaTopics.java); [`KafkaTopicos`](ms-metricas/src/main/java/com/areasverdes/metricas/config/KafkaTopicos.java) en ms-metricas |
+| Config de clientes y errores | [`ms-areas/.../config/KafkaConfig.java`](ms-areas/src/main/java/com/areasverdes/areas/config/KafkaConfig.java), [`ms-reportes/.../config/KafkaConfig.java`](ms-reportes/src/main/java/com/areasverdes/reportes/config/KafkaConfig.java), [`ms-metricas/.../config/KafkaConfig.java`](ms-metricas/src/main/java/com/areasverdes/metricas/config/KafkaConfig.java) + `spring.kafka` de cada `application.yml` |
+| Administración | [`ms-kafka-admin`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/service/KafkaAdminService.java) |
+| Paneles | [`metricas-tiempo-real.component.ts`](frontend/src/app/features/admin/metricas-tiempo-real/metricas-tiempo-real.component.ts), [`kafka-panel.component.ts`](frontend/src/app/features/admin/kafka-panel/kafka-panel.component.ts) |
+
+### Infraestructura: ZooKeeper + 3 brokers
+
+[`docker-compose-kafka.yml`](docker-compose-kafka.yml) levanta, con imágenes `confluentinc/cp-kafka:7.5.0`
+y `cp-zookeeper:7.5.0`:
+
+| Contenedor | Rol | Puerto en el host |
+|---|---|---|
+| `areasverdes-zookeeper` | Coordinación del clúster (metadata, elección de controller) | ninguno (solo red docker) |
+| `areasverdes-kafka-1` / `-2` / `-3` | Brokers 1, 2 y 3 (`KAFKA_BROKER_ID`) con volumen propio | `127.0.0.1:9092` / `9093` / `9094` |
+| `areasverdes-kafka-init` | One-shot: corre `scripts/kafka/crear-topicos.sh` cuando los 3 brokers están `healthy` | — |
+| `areasverdes-kafka-ui` | Kafka UI (`provectuslabs/kafka-ui:v0.7.2`) | `127.0.0.1:8090` |
+
+- **Listeners.** Cada broker tiene dos: `PLAINTEXT://kafka-N:29092` (interno: tráfico entre brokers,
+  `kafka-init` y Kafka UI, `KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT`) y
+  `PLAINTEXT_HOST://localhost:909X` (anunciado como `localhost` para los microservicios que corren
+  en la máquina anfitriona). Así un cliente del host recibe direcciones que puede resolver.
+- **Replicación.** `KAFKA_DEFAULT_REPLICATION_FACTOR=3` y `KAFKA_MIN_INSYNC_REPLICAS=2`: con
+  `acks=all`, una escritura se confirma solo cuando está en 2 de las 3 réplicas, así el clúster
+  **tolera la caída de 1 broker sin perder ni rechazar escrituras**. Con 2 caídos, el productor
+  recibe `NotEnoughReplicas` en vez de confirmar algo que podría perderse. Los tópicos internos
+  también van con RF 3 (`KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR`, `KAFKA_TRANSACTION_STATE_LOG_*`).
+- **Seguridad del dato.** `KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE=false` (nunca se elige líder a una
+  réplica desactualizada) y `KAFKA_AUTO_CREATE_TOPICS_ENABLE=false` (un typo en el nombre de un
+  tópico falla en vez de crear un tópico con 1 partición).
+- **`kafka-init` es obligatorio.** Crea los 5 tópicos del contrato con `--if-not-exists`, re-aplica
+  sus configs dinámicas con `kafka-configs --alter` (corrige deriva) y verifica particiones y RF:
+  si difieren termina con **exit 2** (`ESTRICTO=1`). Verificación:
+  `docker compose -f docker-compose-kafka.yml ps -a kafka-init` → `Exited (0)`.
+- **Kafka UI** en <http://localhost:8090>, **solo lectura por defecto**
+  (`KAFKA_CLUSTERS_0_READONLY: ${KAFKA_UI_READONLY:-true}`): crear/borrar tópicos o resetear offsets
+  se hace por ms-kafka-admin (JWT, rol Admin) o con los scripts. Para una demo local con escritura:
+  `KAFKA_UI_READONLY=false docker compose -f docker-compose-kafka.yml up -d kafka-ui`.
+- **Puertos solo en loopback.** Todos los `ports` publican en `127.0.0.1` (ni Kafka ni la UI tienen
+  autenticación en este entorno local) y ZooKeeper no publica ningún puerto.
+
+```bash
+docker compose -f docker-compose-kafka.yml up -d
+docker compose -f docker-compose-kafka.yml ps -a            # brokers healthy, kafka-init Exited (0)
+docker exec areasverdes-kafka-1 bash /scripts/describir.sh  # tópicos, ISR, grupos y lag
+```
+
+### Tópicos, particiones y retención
+
+| Tópico | Part. | RF | `min.insync.replicas` | `cleanup.policy` | Retención | Key | Productor(es) |
+|---|---|---|---|---|---|---|---|
+| `areasverdes.reportes.eventos` | **6** | 3 | 2 | `delete` | 7 días (`604800000`) | `areaVerdeId` | ms-reportes, simulador de ms-metricas |
+| `areasverdes.mantenimientos.eventos` | **3** | 3 | 2 | `delete` | 30 días (`2592000000`) | `areaVerdeId` | ms-areas (outbox), simulador |
+| `areasverdes.metricas.area` | **3** | 3 | 2 | `compact` | último valor por key (`min.cleanable.dirty.ratio=0.1`, `segment.ms=3600000`, `delete.retention.ms=86400000`) | `areaVerdeId` | ms-metricas (`SnapshotMetricasPublisher`) |
+| `areasverdes.reportes.eventos.DLT` | 6 | 3 | 2 | `delete` | 14 días (`1209600000`) | key original | `DeadLetterPublishingRecoverer` |
+| `areasverdes.mantenimientos.eventos.DLT` | 3 | 3 | 2 | `delete` | 14 días (`1209600000`) | key original | `DeadLetterPublishingRecoverer` |
+
+Justificación por flujo:
+
+- **Reportes (6 particiones, 7 días).** Es el flujo de mayor volumen (cada reporte genera un
+  `REPORTE_CREADO` y varios `REPORTE_ESTADO_CAMBIADO`, más el simulador). 6 particiones permiten hasta
+  6 consumidores en paralelo por grupo: ms-metricas usa `concurrency 3` y se puede escalar a 2
+  instancias (3 + 3 = 6) sin consumidores ociosos. 7 días bastan para reprocesar desde el inicio
+  (replay de métricas o de la estadística de ms-areas) sin acumular disco.
+- **Mantenimientos (3 particiones, 30 días).** Mucho menos volumen (un evento por transición
+  PROGRAMADO / EN_CURSO / COMPLETADO); 3 particiones = 1 por broker. 30 días porque es el **log de
+  auditoría** que lee `reportes-auditoria` y que se puede volver a recorrer.
+- **Métricas por área (compact).** No es un historial sino una **tabla**: Kafka conserva solo el
+  último snapshot por `areaVerdeId`, así una instancia nueva de ms-metricas reconstruye el estado
+  leyendo el tópico desde el principio. `min.cleanable.dirty.ratio=0.1` compacta pronto,
+  `segment.ms=1 h` cierra segmentos para que el compactador actúe (el segmento activo nunca se
+  compacta) y `delete.retention.ms=1 día` mantiene visibles los tombstones.
+- **Key = `areaVerdeId` en todos.** Todos los eventos de un área caen en la misma partición y se
+  consumen **en orden** (creado → en mantenimiento → resuelto). Por eso ms-kafka-admin no permite
+  ampliar las particiones de estos tópicos: cambiaría el mapeo área → partición.
+- **RF 3 / `min.insync.replicas` 2.** Tolerancia a 1 broker caído sin perder escrituras confirmadas.
+  En los tests (broker embebido) se usa `app.kafka.topicos.replicas=1` y `min-isr=1`.
+- **DLT con las mismas particiones que su origen.** `DeadLetterPublishingRecoverer` publica en
+  `<tópico>.DLT` **en la misma partición** del mensaje fallido (destino
+  `new TopicPartition(registro.topic() + ".DLT", registro.partition())`), así que la partición tiene
+  que existir. 14 días es la ventana para inspeccionar y, si corresponde, reinyectar.
+
+Los tópicos se declaran en **dos** lugares coherentes: `kafka-init` (con verificación de deriva) y
+los `NewTopic` de cada servicio (`KafkaAdmin` no modifica los existentes). La especificación también
+está en `kafka-admin.plataforma` de [`ms-kafka-admin/.../application.yml`](ms-kafka-admin/src/main/resources/application.yml),
+que usa `GET /api/kafka/topics/plataforma/verificacion` para comparar el clúster real con el contrato.
+
+### Contrato de eventos
+
+Cada servicio tiene su **propia copia** del record (no se comparten clases Java). Viajan como
+**JSON sin headers de tipo** (`spring.json.add.type.headers: false` en el productor,
+`spring.json.use.type.headers: false` + `spring.json.value.default.type` en el consumidor), con
+`Instant` en ISO-8601 y `LocalDate` como `yyyy-MM-dd`, y los consumidores toleran campos nuevos
+(`@JsonIgnoreProperties(ignoreUnknown = true)` / `FAIL_ON_UNKNOWN_PROPERTIES` deshabilitado).
+
+**`ReporteKafkaEvent`** → `areasverdes.reportes.eventos` (lo arma `ReporteKafkaEvent.creado` /
+`estadoCambiado` en [ms-reportes](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/ReporteKafkaEvent.java)):
+
+| Campo | Tipo | Regla de validación (consumidores) |
+|---|---|---|
+| `eventId` | String (UUID) | `@NotBlank`; clave de idempotencia |
+| `tipo` | String | `REPORTE_CREADO` \| `REPORTE_ESTADO_CAMBIADO` |
+| `occurredAt` | Instant ISO-8601 | `@NotNull` |
+| `schemaVersion` | int | solo `1` (`@Min(1) @Max(1)`) |
+| `origen` | String | `ms-reportes` o `simulador` |
+| `reporteId` | Long | `@NotNull` |
+| `areaVerdeId` | Long | `@NotNull`; es también la **key** |
+| `areaNombre` | String | opcional (snapshot) |
+| `categoria` | String | `BASURA` \| `PODA` \| `ILUMINACION` \| `JUEGOS_DANADOS` \| `OTRO` (o null) |
+| `estadoAnterior` | String | `PENDIENTE` \| `EN_REVISION` \| `EN_MANTENIMIENTO` \| `RESUELTO`; null en `REPORTE_CREADO` |
+| `estadoNuevo` | String | `@NotBlank` + mismos estados |
+
+```json
+{"eventId":"5b0c…","tipo":"REPORTE_CREADO","occurredAt":"2026-11-07T14:03:11.204Z","schemaVersion":1,
+ "origen":"ms-reportes","reporteId":12,"areaVerdeId":2,"areaNombre":"Parque Forestal",
+ "categoria":"PODA","estadoAnterior":null,"estadoNuevo":"PENDIENTE"}
+```
+
+**`MantenimientoKafkaEvent`** → `areasverdes.mantenimientos.eventos` (lo arma
+`MantenimientoKafkaEvent.de` en [ms-areas](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/MantenimientoKafkaEvent.java);
+es **distinto** de `MantenimientoEvent`, el mensaje de RabbitMQ):
+
+| Campo | Tipo | Regla |
+|---|---|---|
+| `eventId` | String (UUID) | `@NotBlank` (máx. 64 en ms-reportes) |
+| `tipo` | String | `MANTENIMIENTO_PROGRAMADO` \| `MANTENIMIENTO_INICIADO` \| `MANTENIMIENTO_COMPLETADO` |
+| `occurredAt` | Instant | `@NotNull` |
+| `schemaVersion` | int | `1` |
+| `origen` | String | `ms-areas` o `simulador` |
+| `mantenimientoId`, `areaVerdeId` | Long | `@NotNull` (`areaVerdeId` = key) |
+| `areaNombre`, `responsable` | String | opcionales |
+| `fechaProgramada` | LocalDate `yyyy-MM-dd` | opcional |
+| `reporteIds` | List&lt;Long&gt; | `@NotNull` en el productor; máx. 100 en ms-reportes (`MAX_REPORTE_IDS`) |
+
+**`MetricasAreaSnapshot`** → `areasverdes.metricas.area` (tópico compactado,
+[ms-metricas](ms-metricas/src/main/java/com/areasverdes/metricas/dto/MetricasAreaSnapshot.java)):
+`areaVerdeId`, `areaNombre`, `reportesTotales`, `reportesPorEstado` (mapa), `reportesPorCategoria`
+(mapa), `mantenimientosEnCurso`, `mantenimientosCompletados`, `tiempoPromedioResolucionSegundos`,
+`actualizadoEn`.
+
+**Validación en los dos extremos.** El productor valida con `jakarta.validation` antes de enviar y
+**no publica** un evento inválido (`MantenimientoKafkaProducer.encolar`, `ReporteKafkaProducer.publicar`:
+se registra en el log y no se revierte la operación de negocio). Cada consumidor vuelve a validar su
+copia (`ReporteKafkaListener.validar`, `MantenimientoKafkaListener`, [`ValidadorEventos`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/ValidadorEventos.java)):
+un evento fuera de contrato lanza `ConstraintViolationException`, que es no reintentable y va al DLT.
+
+### Configuración del cliente
+
+Definida en `spring.kafka` de cada `application.yml` ([ms-areas](ms-areas/src/main/resources/application.yml),
+[ms-reportes](ms-reportes/src/main/resources/application.yml), [ms-metricas](ms-metricas/src/main/resources/application.yml)).
+
+**Productor**
+
+| Propiedad | Valor | Por qué |
+|---|---|---|
+| `acks` | `all` | El líder confirma solo cuando todas las réplicas in-sync (≥ 2) tienen el registro |
+| `enable.idempotence` | `true` | Los reintentos del cliente no duplican ni desordenan dentro de la partición |
+| `max.in.flight.requests.per.connection` | `5` | Máximo compatible con idempotencia conservando el orden |
+| `retries` / `delivery.timeout.ms` | `10` / `120000` | Reintenta fallos transitorios (cambio de líder) hasta 2 min |
+| `request.timeout.ms` | `30000` | Espera por respuesta del broker |
+| `linger.ms` / `batch-size` | `10` / `32768` | Agrupa envíos (mejor throughput con el simulador) con 10 ms de latencia extra como máximo |
+| `compression-type` | `lz4` | JSON comprime bien; lz4 es barato en CPU |
+| `max.block.ms` | `10000` (ms-areas), `2000` (ms-reportes); `KAFKA_MAX_BLOCK_MS` | Tope de espera de metadata con el clúster caído; corre en un hilo propio, nunca en el HTTP |
+| key / value | `StringSerializer` / `JsonSerializer` (sin headers de tipo) | Key = `areaVerdeId` como texto; los paquetes Java difieren entre servicios |
+
+**Consumidor y listener**
+
+| Propiedad | Valor | Por qué |
+|---|---|---|
+| `enable-auto-commit` + `listener.ack-mode` | `false` + `record` | **Commit manual por registro** tras procesarlo con éxito: at-least-once, sin perder mensajes si el proceso cae a mitad de un lote |
+| `auto-offset-reset` | `earliest` | Un grupo nuevo procesa todo lo retenido (permite el replay) |
+| `isolation.level` | `read_committed` | No lee registros de transacciones abortadas (hoy ningún productor es transaccional; queda preparado) |
+| `partition.assignment.strategy` | `CooperativeStickyAssignor` | Rebalanceo incremental: al sumar/quitar una instancia solo se mueven las particiones necesarias, las demás siguen consumiendo |
+| `session.timeout.ms` / `heartbeat.interval.ms` | `45000` / `3000` | Detecta una instancia caída en ≤ 45 s sin falsos positivos por pausas de GC |
+| `max.poll.interval.ms` / `max-poll-records` | `300000` / `100` | Lotes acotados: procesar 100 registros nunca se acerca a los 5 min que expulsarían al consumidor |
+| value deserializer | `ErrorHandlingDeserializer` → `JsonDeserializer` con `spring.json.value.default.type` local y `trusted.packages: com.areasverdes.*` | Un JSON roto no tumba el listener: se convierte en `DeserializationException` y va al DLT |
+| `listener.concurrency` | `2` (ms-areas, ms-reportes), `3` en ms-metricas (`app.kafka.consumidor.concurrencia` / `KAFKA_CONCURRENCIA`, en cada `@KafkaListener`) | Hilos consumidores por listener en cada instancia |
+| `missing-topics-fatal` | `false` | El servicio arranca aunque los tópicos se estén creando |
+
+### Productores: cuándo publica cada servicio
+
+| Servicio | Tópico | Cuándo | Cómo |
+|---|---|---|---|
+| ms-reportes | `areasverdes.reportes.eventos` | Al crear un reporte (`REPORTE_CREADO`) y en cada cambio de estado, incluido el lote que dispara el consumidor RabbitMQ (`REPORTE_ESTADO_CAMBIADO`) | `ReporteService` publica un `ApplicationEvent` en su transacción → [`ReporteKafkaEventRelay`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/ReporteKafkaEventRelay.java) (`@TransactionalEventListener(phase = AFTER_COMMIT)`) lo encola en un hilo propio → [`ReporteKafkaProducer`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/ReporteKafkaProducer.java) |
+| ms-areas | `areasverdes.mantenimientos.eventos` | Al programar (`MANTENIMIENTO_PROGRAMADO`), pasar a `EN_CURSO` (`MANTENIMIENTO_INICIADO`) y completar (`MANTENIMIENTO_COMPLETADO`) | `MantenimientoService` publica el evento → [`MantenimientoKafkaProducer`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/MantenimientoKafkaProducer.java) lo guarda en `kafka_outbox_evento` **en la misma transacción** → `afterCommit` pide una pasada a [`KafkaOutboxRelay`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/KafkaOutboxRelay.java) |
+| ms-metricas | ambos tópicos de eventos | Solo a pedido del Admin (simulador) | [`SimuladorEventosService`](ms-metricas/src/main/java/com/areasverdes/metricas/simulador/SimuladorEventosService.java): ticks de 100 ms, `origen = "simulador"`, áreas 9001-9005 |
+| ms-metricas | `areasverdes.metricas.area` | Cada 5 s por área cambiada (debounce) y en el acto al ceder una partición | [`SnapshotMetricasPublisher`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/SnapshotMetricasPublisher.java) |
+
+- **AFTER_COMMIT.** Ningún evento sale si la transacción hace rollback: no se publica un reporte o
+  mantenimiento que no existe en la base de datos.
+- **Outbox de Kafka en ms-areas** (independiente del outbox de RabbitMQ). El relay corre en su
+  propio hilo (`kafka-outbox-relay`), publica con key = `areaVerdeId`, **borra la fila solo con el
+  ack de Kafka** (`acks=all`) y ante un fallo reintenta con backoff 2 s, 4 s, 8 s… hasta
+  `app.kafka.outbox.backoff-maximo-ms` (60 s), sin descartar: es el stream de auditoría. No publica un
+  evento si hay uno anterior de la **misma área** pendiente (orden por key). Si el proceso muere entre
+  el ack y el borrado, el evento se reenvía con el mismo `eventId` y el consumidor lo deduplica.
+- **Relay asíncrono en ms-reportes** (best effort, documentado en `ReporteKafkaProducer`). Un único
+  hilo `kafka-pub-N` con cola acotada (`app.kafka.productor.capacidad-cola: 1000`) conserva el orden.
+  Si `send()` falla de forma síncrona (metadata con el clúster caído), se abre un circuito corto
+  (`app.kafka.productor.pausa-tras-fallo-ms: 10000`) para no bloquear `max.block.ms` por cada evento.
+  Los resultados se cuentan en el contador Micrometer `areasverdes.kafka.publicacion`
+  (`resultado = enviado | fallido | descartado`). Se eligió así porque el stream es analítico: el
+  hecho de negocio está en la BD y RabbitMQ lo entrega con su propio outbox.
+- **Sin interferir con RabbitMQ.** Ninguna clase de Kafka toca `RabbitMQConfig`, `OutboxRelay` ni los
+  listeners AMQP: el envío a Kafka nunca corre en el hilo HTTP ni en el del consumidor RabbitMQ, y un
+  Kafka caído no cambia la respuesta HTTP ni el ack de RabbitMQ.
+
+### Consumer groups
+
+| Grupo | Servicio | Tópico(s) | Listener | Responsabilidad | Hilos |
+|---|---|---|---|---|---|
+| `areas-reportes-sync` | ms-areas | `areasverdes.reportes.eventos` | [`ReporteKafkaListener`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/ReporteKafkaListener.java) | Estadística histórica por área (`estadistica_area`) vía [`EstadisticaAreaService`](ms-areas/src/main/java/com/areasverdes/areas/service/EstadisticaAreaService.java); no toca `reportesPendientes` (eso sigue en RabbitMQ) | 2 |
+| `areas-dlt` | ms-areas | `areasverdes.reportes.eventos.DLT` | [`ReporteDltListener`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/ReporteDltListener.java) | Registra el mensaje fallido y su causa (headers del recoverer) | 1 |
+| `reportes-auditoria` | ms-reportes | `areasverdes.mantenimientos.eventos` | [`MantenimientoKafkaListener`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/MantenimientoKafkaListener.java) | Auditoría de mantenimientos (`auditoria_mantenimiento`) vía [`AuditoriaMantenimientoService`](ms-reportes/src/main/java/com/areasverdes/reportes/auditoria/AuditoriaMantenimientoService.java); no toca el estado de los reportes (eso sigue en RabbitMQ) | 2 |
+| `reportes-dlt` | ms-reportes | `areasverdes.mantenimientos.eventos.DLT` | [`MantenimientoDltListener`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/MantenimientoDltListener.java) | Registra mensaje muerto + causa | 1 |
+| `metricas-tiempo-real` | ms-metricas | reportes **y** mantenimientos | [`ReporteEventosListener`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/ReporteEventosListener.java), [`MantenimientoEventosListener`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/MantenimientoEventosListener.java) | Métricas en memoria, SSE y snapshot compactado | 3 + 3 por instancia |
+| `metricas-dlt` | ms-metricas | ambos `.DLT` | [`DltListener`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/DltListener.java) | Contadores y últimos mensajes DLT del panel, por grupo de origen | 1 |
+
+El tópico compactado `areasverdes.metricas.area` lo lee [`TablaSnapshotsMetricas`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/TablaSnapshotsMetricas.java)
+**sin consumer group**: se asigna todas las particiones, lee desde el principio y no confirma
+offsets, porque cada instancia necesita la tabla completa.
+
+- **Mismo tópico, grupos distintos = cada grupo recibe todos los mensajes.**
+  `areasverdes.reportes.eventos` lo leen `areas-reportes-sync` y `metricas-tiempo-real`, cada uno con
+  sus propios offsets y su propio lag; que uno se atrase o se resetee no afecta al otro. Es el
+  equivalente a "una cola por suscriptor" de RabbitMQ, pero sin copiar el mensaje.
+- **Varias instancias del mismo grupo = se reparten las particiones.** Dos instancias de ms-metricas
+  (8084 y 8094) entran a `metricas-tiempo-real` y el `CooperativeStickyAssignor` les reparte las 6
+  particiones de reportes; cada mensaje lo procesa **una sola** de ellas.
+- **Particiones = paralelismo máximo.** En un grupo, cada partición la consume a lo sumo un miembro.
+  Con 2 instancias × (3 + 3) hilos, el grupo tiene 12 miembros: los 6 de reportes toman 1 partición
+  cada uno y en mantenimientos (3 particiones) quedan 3 miembros ociosos de reserva. Más de 6
+  consumidores de reportes no aumenta el throughput.
+- **Propiedad de áreas.** Como la partición de un área es fija, [`AsignacionParticiones`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/AsignacionParticiones.java)
+  (un `ConsumerRebalanceListener`) calcula con el mismo murmur2 del particionador qué áreas son de esta
+  instancia: al recibir una partición siembra la parte con el último snapshot; al cederla publica su
+  snapshot en el acto (`SnapshotMetricasPublisher.publicarAhora`); al perderla solo la descarta.
+
+### Manejo de errores
+
+```
+registro ─► ErrorHandlingDeserializer ─► listener: validar (jakarta.validation) ─► servicio (idempotente)
+                 │ JSON roto                     │ fuera de contrato                │ error transitorio
+                 ▼                               ▼                                  ▼
+       DeserializationException       ConstraintViolationException       DefaultErrorHandler:
+                 └──────── no reintentables ─────┘                       ExponentialBackOff 1 s ×2, máx. 3
+                                   │                                     (1 s, 2 s, 4 s) y luego…
+                                   ▼                                                │
+          DeadLetterPublishingRecoverer ─► <tópico>.DLT (MISMA partición) ◄─────────┘
+                                   │  headers kafka_dlt-original-topic/-partition/-offset,
+                                   ▼  kafka_dlt-exception-fqcn/-message, kafka_dlt-original-consumer-group
+               listeners de DLT (areas-dlt, reportes-dlt, metricas-dlt): log + panel, sin reprocesar
+```
+
+- **`ErrorHandlingDeserializer`.** Envuelve al `JsonDeserializer`: un payload ilegible no deja al
+  contenedor en un bucle de errores de `poll()`; llega al error handler como
+  `DeserializationException` y el recoverer publica los **bytes originales** en el DLT (por eso los
+  templates de DLT usan `DelegatingByTypeSerializer` con `ByteArraySerializer` para `byte[]`).
+- **No reintentables** (`addNotRetryableExceptions`): `ValidationException` (incluye
+  `ConstraintViolationException`), `DeserializationException`, `MessageConversionException`,
+  `ConversionException`, `IllegalArgumentException` (y `EventoInvalidoException` en ms-metricas). Un
+  payload malo no se arregla reintentando: va **directo** al DLT.
+- **Backoff exponencial** para el resto (BD momentáneamente no disponible, etc.):
+  `app.kafka.reintentos.intervalo-inicial-ms: 1000`, `multiplicador: 2.0`, `maximo: 3`; agotados, DLT.
+  Mientras se reintenta, la partición queda detenida en ese offset (no se adelantan mensajes del
+  área), y los demás hilos siguen.
+- **Listeners de DLT.** Leen el valor como `String` (puede no ser JSON) con una factory propia sin
+  recoverer (no hay "DLT del DLT") y registran origen, partición, offset y excepción. El DLT es para
+  diagnóstico: no se reprocesa automáticamente.
+- **MDC.** Cada registro pone en el MDC tópico, partición, offset, key y `eventId`
+  (`KafkaMdc` en ms-reportes, [`ContextoMdc`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/ContextoMdc.java)
+  en ms-metricas, `MDC.put` en los listeners de ms-areas) y ms-metricas lo imprime en su patrón de log
+  (`%5p [%X{kafkaTopico:-}-%X{kafkaParticion:-}@%X{kafkaOffset:-} eventId=%X{eventId:-}]`).
+- **Idempotencia (at-least-once).** Un rebalanceo o un reintento puede re-entregar un mensaje:
+  ms-areas guarda cada `eventId` en `evento_procesado` **en la misma transacción** que la
+  estadística (resultado `DUPLICADO`); ms-reportes no audita dos veces el mismo `eventId`
+  (`existsByEventId`); ms-metricas descarta repetidos con un caché LRU acotado
+  ([`CacheIdempotencia`](ms-metricas/src/main/java/com/areasverdes/metricas/service/CacheIdempotencia.java)).
+- **Eventos del simulador.** Comparten tópicos con los reales, así que los consumidores de negocio
+  los ignoran por `origen = "simulador"` y confirman el offset sin DLT: ms-areas devuelve
+  `IGNORADO_SIMULADOR` antes de tocar la BD (`EstadisticaAreaService.esDelSimulador`) y ms-reportes
+  no los audita (`MantenimientoKafkaEvent.esSimulado`). Solo ms-metricas los cuenta (para eso existen).
+- **Área inexistente** en ms-areas: se confirma sin estadística ni fila de idempotencia
+  (`AREA_INEXISTENTE`); reintentar no lo arreglaría y no es un mensaje corrupto.
+
+### ms-metricas: métricas en tiempo real
+
+`ms-metricas` (puerto **8084**, paquete `com.areasverdes.metricas`) no tiene base de datos: agrega en
+memoria los eventos del grupo `metricas-tiempo-real` ([`MetricasService`](ms-metricas/src/main/java/com/areasverdes/metricas/service/MetricasService.java))
+y su estado durable es el tópico compactado.
+
+**Métricas calculadas** (`MetricasGlobalesResponse`): total de eventos procesados y duplicados
+descartados, **eventos por minuto** (ventana deslizante de 60 s,
+[`VentanaDeslizante`](ms-metricas/src/main/java/com/areasverdes/metricas/service/VentanaDeslizante.java)),
+eventos por tipo, reportes totales / por estado / por categoría / por área, mantenimientos
+programados, en curso y completados, **tiempo promedio de resolución** (de `REPORTE_CREADO` a
+`RESUELTO`), mensajes DLT de este grupo y por grupo de origen, últimos mensajes DLT, último evento y
+el detalle por área (`MetricasAreaSnapshot`).
+
+| Método | Ruta | Éxito | Qué hace |
+|---|---|---|---|
+| GET | `/api/metricas` | 200 | Métricas globales de esta instancia + vista global por área |
+| GET | `/api/metricas/areas` | 200 | Métricas por área (`MetricasAreaResponse`) |
+| GET | `/api/metricas/stream` | 200 `text/event-stream` | SSE: evento `metricas` cada 1 s y apenas cambian (ventanas de 250 ms), [`MetricasStreamService`](ms-metricas/src/main/java/com/areasverdes/metricas/service/MetricasStreamService.java) |
+| GET | `/api/metricas/simulador` | 200 | Estado: `activo`, `eventosEnviados`, `erroresDeEnvio`, `finalizaEn`, ... |
+| POST | `/api/metricas/simulador/iniciar?eventosPorSegundo=10&duracionSegundos=60` | **202** | Inicia el simulador (máx. 500 ev/s y 3600 s; 400 fuera de rango, 409 si ya corre) |
+| POST | `/api/metricas/simulador/detener` | 200 | Lo detiene |
+| POST | `/api/metricas/simulador/invalido?tipo=json\|validacion` | **202** | Publica un mensaje fuera de contrato (bytes no JSON, o JSON sin campos obligatorios) para demostrar el DLT |
+
+Todos `@PreAuthorize("hasAuthority('ROLE_Admin')")` (401 / 403); con `KAFKA_HABILITADO=false` el
+simulador responde 503. **El SSE también exige JWT**: `EventSource` no permite headers y el token en
+la URL quedaría en logs, así que el frontend lo lee con `HttpClient` en modo streaming + `Authorization`
+([`metricas.service.ts`](frontend/src/app/core/services/metricas.service.ts),
+[`sse-parser.ts`](frontend/src/app/core/services/sse-parser.ts)) y se reconecta solo si el stream se corta
+(timeout del `SseEmitter`, reinicio o error de red).
+
+**Simulador** ([`GeneradorEventosSimulados`](ms-metricas/src/main/java/com/areasverdes/metricas/simulador/GeneradorEventosSimulados.java)):
+genera eventos **válidos** que recorren el ciclo completo de un reporte (creado → en revisión →
+mantenimiento programado → en mantenimiento → iniciado → completado → resuelto) sobre las áreas 9001 a
+9005, con varios casos abiertos a la vez. Sirve para ver flujo continuo, consumer lag y rebalanceo.
+
+**Propiedad de particiones y snapshots compactados.** Al arrancar, `TablaSnapshotsMetricas` lee el
+tópico compactado completo **antes** de que arranquen los listeners de eventos
+(`app.kafka.snapshot.espera-carga-inicial-ms: 15000`), así un reinicio no publica métricas truncadas.
+Con varias instancias, los reportes y los mantenimientos de un área pueden quedar en instancias
+distintas: cada una publica solo la **parte** de la que es dueña y completa la otra con el último
+snapshot del tópico, para que el valor compactado no alterne entre versiones parciales. Los contadores
+globales (eventos procesados, por minuto) son **de esa instancia**; la lista por área es global.
+
+**Panel del frontend:** `/admin/metricas` ([`metricas-tiempo-real.component.ts`](frontend/src/app/features/admin/metricas-tiempo-real/metricas-tiempo-real.component.ts)):
+eventos por minuto, reportes por estado y por categoría, simulador (iniciar / detener / mensaje
+inválido), últimos mensajes en DLT y tabla por área verde.
+
+### ms-kafka-admin: microservicio administrador de Kafka
+
+`ms-kafka-admin` (puerto **8085**, paquete `com.areasverdes.kafkaadmin`) administra el clúster por REST
+con el `AdminClient` de Kafka ([`KafkaAdminService`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/service/KafkaAdminService.java)).
+No tiene base de datos ni declara tópicos propios (`spring.kafka.admin.auto-create: false`). Los
+controllers no importan clases de Kafka (lo verifica `ControllersSinDependenciaDeKafkaTest`).
+
+Todos con `@PreAuthorize("hasAuthority('ROLE_Admin')")`: **401** sin token, **403** con rol Ciudadano.
+Broker caído o timeout del `AdminClient` (`kafka-admin.request-timeout-ms: 5000`,
+`api-timeout-ms: 10000`) → **503**. Cuerpo de error `{ timestamp, status, error, message }`.
+
+| Método | Ruta | Éxito | Errores | Qué hace |
+|---|---|---|---|---|
+| GET | `/api/kafka/cluster` | 200 | 503 | Id del clúster, controller y brokers |
+| GET | `/api/kafka/topics?incluirInternos=false` | 200 | 503 | Tópicos con particiones, RF y si son `protegido` |
+| GET | `/api/kafka/topics/plataforma/verificacion` | 200 | 503 | Compara los 5 tópicos del contrato con `kafka-admin.plataforma` → `{ cumple, topicos[{ nombre, existe, cumple, diferencias }] }` |
+| GET | `/api/kafka/topics/{nombre}` | 200 | 400, 404 | Detalle: por partición líder, réplicas, **ISR**, offsets y mensajes; configs |
+| POST | `/api/kafka/topics` | **201** + `Location` | 400, 409 | Crea un tópico. Body: `nombre`, `particiones`, `factorReplicacion` (≤ brokers), `configs` opcionales (whitelist) |
+| PATCH | `/api/kafka/topics/{nombre}/configs` | 200 | 400, 404, 409 | `{"retention.ms":"86400000","segment.ms":null}`: fija o restablece (null) configs |
+| POST | `/api/kafka/topics/{nombre}/particiones` | 200 | 400, 404, 409 | Amplía al `total` indicado (solo crecer); amplía también su `.DLT` hermana |
+| DELETE | `/api/kafka/topics/{nombre}` | **204** | 404, 409 | Elimina un tópico no protegido |
+| GET | `/api/kafka/consumer-groups` | 200 | 503 | Grupos con estado, miembros y `lagTotal` |
+| GET | `/api/kafka/consumer-groups/{groupId}` | 200 | 400, 404 | Miembros y asignaciones, estrategia, offsets por partición y **lag** |
+| POST | `/api/kafka/consumer-groups/{groupId}/reset-offsets` | 200 | 400, 404, 409 | Body: `topico`, `estrategia` (`EARLIEST` \| `LATEST` \| `OFFSET` \| `TIMESTAMP`), `valor`, `crearSiNoExiste` |
+| DELETE | `/api/kafka/consumer-groups/{groupId}` | **204** | 404, 409 | Elimina un grupo vacío |
+
+**Protecciones del contrato** (`kafka-admin.protegidos` en [`application.yml`](ms-kafka-admin/src/main/resources/application.yml)
+= los 5 tópicos de la plataforma; los internos con prefijo `__` siempre): no se pueden **eliminar**
+(409) ni **ampliar sus particiones** (409: la key fija el orden por área y el DLT debe conservar las
+mismas particiones), ni cambiar su `cleanup.policy` o bajar su `min.insync.replicas` de 2 (409). Sí se
+pueden ajustar configs no destructivas como `retention.ms` o `segment.ms`. Además: solo se aceptan
+las claves de la whitelist de [`ReglasConfigTopico`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/service/ReglasConfigTopico.java)
+(400 con cualquier otra), nombres con patrón `^(?!\.{1,2}$)[A-Za-z0-9._-]{1,249}$`,
+`min.insync.replicas` ≤ RF, reset y borrado de grupos **solo con el grupo vacío** (409 si tiene
+miembros activos: hay que detener el microservicio), y un `groupId` desconocido da 404 salvo
+`crearSiNoExiste: true` (evita grupos fantasma por un typo). Cada escritura queda en el log con el
+prefijo `[KAFKA-ADMIN]` y el usuario del JWT.
+
+**Verificación de plataforma.** `GET /api/kafka/topics/plataforma/verificacion` revisa existencia,
+particiones, RF y cada config del contrato y responde `cumple: true` solo si los 5 tópicos coinciden;
+si no, lista las diferencias (`propiedad`, `esperado`, `actual`).
+
+**Panel del frontend:** `/admin/kafka` ([`kafka-panel.component.ts`](frontend/src/app/features/admin/kafka-panel/kafka-panel.component.ts),
+[`kafka-admin.service.ts`](frontend/src/app/core/services/kafka-admin.service.ts)): clúster,
+verificación del contrato, tópicos (crear, editar configs, ampliar, eliminar) y consumer groups
+(detalle con lag, reset de offsets).
+
+### Scripts replicables (`scripts/kafka/`)
+
+Montados en los brokers como `/scripts` (solo lectura). Comparten [`_comun.sh`](scripts/kafka/_comun.sh)
+(`BOOTSTRAP`, `KAFKA_BIN`, `KAFKA_SUFIJO` sobreescribibles para usarlos desde el host).
+
+| Script | Uso |
+|---|---|
+| [`crear-topicos.sh`](scripts/kafka/crear-topicos.sh) | Crea los 5 tópicos (idempotente), re-aplica sus configs y detecta deriva de particiones/RF (exit 2 con `ESTRICTO=1`). Variables `REPLICAS`, `MIN_ISR`, `BOOTSTRAP`. `docker exec areasverdes-kafka-1 bash /scripts/crear-topicos.sh` |
+| [`describir.sh`](scripts/kafka/describir.sh) | Tópicos `areasverdes.*` (líder, réplicas, ISR), configs, particiones sub-replicadas, grupos, **lag por partición** y miembros. `docker exec areasverdes-kafka-1 bash /scripts/describir.sh [topico]` |
+| [`cambiar-config.sh`](scripts/kafka/cambiar-config.sh) | `kafka-configs --alter` mostrando antes y después. `docker exec areasverdes-kafka-1 bash /scripts/cambiar-config.sh areasverdes.reportes.eventos retention.ms=259200000` |
+| [`reset-offsets.sh`](scripts/kafka/reset-offsets.sh) | Reposiciona un grupo (`earliest`, `latest`, `offset N`); **dry-run** por defecto, `--execute` para aplicar; el grupo debe estar inactivo. `docker exec areasverdes-kafka-1 bash /scripts/reset-offsets.sh metricas-tiempo-real areasverdes.reportes.eventos earliest` |
+
+### Monitoreo: consumer lag
+
+```
+lag(partición) = LogEndOffset − CurrentOffset        lagTotal(grupo) = Σ lag de sus particiones
+```
+
+`LogEndOffset` es el offset del próximo registro a escribir y `CurrentOffset` el último offset
+confirmado por el grupo (`OffsetParticionResponse`: `logEndOffset`, `offsetComprometido`, `lag`). Un
+lag que crece sostenidamente indica que el grupo no da abasto (más instancias, hasta el número de
+particiones) o está detenido; un lag que sube con una ráfaga y vuelve a 0 es normal.
+
+Dónde verlo:
+
+- **ms-kafka-admin:** `GET /api/kafka/consumer-groups` (`lagTotal` de cada grupo) y
+  `GET /api/kafka/consumer-groups/{groupId}` (lag por partición); en el panel `/admin/kafka`.
+- **Kafka UI:** <http://localhost:8090> → *Consumers* (lag por grupo y partición) y *Topics →
+  Partitions* (ISR, offsets).
+- **`describir.sh`:** sección `LAG POR GRUPO` (`CURRENT-OFFSET`, `LOG-END-OFFSET`, `LAG`).
+
+Otros indicadores: particiones sub-replicadas (`describir.sh` o `kafka-topics --describe
+--under-replicated-partitions`), `erroresDeEnvio` del simulador, el contador
+`areasverdes.kafka.publicacion` de ms-reportes, la tabla `kafka_outbox_evento` de ms-areas (pendientes
+y `intentos`) y los mensajes DLT del panel de métricas.
+
+### Guion de demo
+
+Con RabbitMQ, Kafka (`kafka-init` en `Exited (0)`), los cinco microservicios y el frontend levantados.
+`$TOKEN` es un access token con rol **Admin** (el de los otros servicios).
+
+```bash
+M=http://localhost:8084/api/metricas
+KA=http://localhost:8085/api/kafka
+H="Authorization: Bearer $TOKEN"
+```
+
+1. **Plataforma sana y contrato.**
+   ```bash
+   curl -s $KA/cluster -H "$H"                              # 3 brokers
+   curl -s $KA/topics/plataforma/verificacion -H "$H"       # "cumple": true
+   curl -s $KA/consumer-groups -H "$H"                      # 6 grupos STABLE
+   ```
+2. **Flujo continuo con el simulador.** Abrí `/admin/metricas` y luego:
+   ```bash
+   curl -s -X POST "$M/simulador/iniciar?eventosPorSegundo=50&duracionSegundos=120" -H "$H"   # 202
+   curl -s $M/simulador -H "$H"                              # eventosEnviados crece, erroresDeEnvio 0
+   ```
+   El panel se actualiza cada segundo por SSE (eventos por minuto, reportes por estado/categoría).
+3. **Key → misma partición.** Primero detené el simulador (si no, el consumidor de abajo no
+   termina: `--timeout-ms` solo corre cuando dejan de llegar mensajes):
+   ```bash
+   curl -s -X POST $M/simulador/detener -H "$H"
+   ```
+   Creá dos reportes del área 2 desde la app (o con
+   `curl -X POST http://localhost:8081/api/reportes -H "$H" -H 'Content-Type: application/json' -d '{"areaVerdeId":2,"descripcion":"Rama caída","categoria":"PODA"}'`)
+   y leé el tópico mostrando partición y offset:
+   ```bash
+   docker exec areasverdes-kafka-1 kafka-console-consumer --bootstrap-server kafka-1:29092 \
+     --topic areasverdes.reportes.eventos --from-beginning --timeout-ms 10000 \
+     --property print.key=true --property print.partition=true --property print.offset=true \
+     | grep -v '"origen":"simulador"'
+   ```
+   Todas las líneas con key `2` muestran la **misma partición**, con offsets crecientes.
+4. **Escalar ms-metricas a 2 instancias y rebalanceo.** En otra terminal:
+   ```bash
+   cd ms-metricas && SERVER_PORT=8094 mvn spring-boot:run    # mismas variables AZURE_* que la 8084
+   curl -s $KA/consumer-groups/metricas-tiempo-real -H "$H"   # 12 miembros, particiones repartidas
+   ```
+   Con el simulador corriendo, `GET http://localhost:8084/api/metricas` y
+   `GET http://localhost:8094/api/metricas` muestran `totalEventosProcesados` creciendo en **ambas**
+   (cada una con sus particiones). Al detener la 8094, el `CooperativeStickyAssignor` devuelve sus
+   particiones a la 8084 sin frenar las que ya tenía.
+5. **Caída de un broker.** Con el simulador corriendo:
+   ```bash
+   docker stop areasverdes-kafka-2
+   docker exec areasverdes-kafka-1 bash /scripts/describir.sh areasverdes.reportes.eventos   # líderes en 1 y 3, Isr: 1,3
+   curl -s $M/simulador -H "$H"                              # erroresDeEnvio sigue en 0 (2 réplicas in-sync ≥ min.insync.replicas)
+   docker start areasverdes-kafka-2
+   docker exec areasverdes-kafka-1 kafka-topics --bootstrap-server kafka-1:29092 --describe --under-replicated-partitions   # vacío al reintegrarse
+   ```
+6. **Consumer lag.** Subí la carga (`eventosPorSegundo=200`) y consultá
+   `curl -s $KA/consumer-groups/areas-reportes-sync -H "$H"`: `lagTotal` sube durante la ráfaga y
+   vuelve a 0 al terminar. También en Kafka UI → *Consumers*.
+7. **Mensaje inválido → DLT.**
+   ```bash
+   curl -s -X POST "$M/simulador/invalido?tipo=json" -H "$H"         # bytes que no son JSON
+   curl -s -X POST "$M/simulador/invalido?tipo=validacion" -H "$H"   # JSON sin campos obligatorios
+   ```
+   Terminan en `areasverdes.reportes.eventos.DLT` sin reintentos: el panel lo muestra en *Últimos
+   mensajes en DLT* (una copia por grupo que lo rechazó) y los logs de ms-areas (`[KAFKA DLT]`) y
+   ms-metricas (`[KAFKA-DLT]`) registran la causa.
+8. **Cambiar la retención vía ms-kafka-admin.**
+   ```bash
+   curl -s -X PATCH $KA/topics/areasverdes.reportes.eventos/configs -H "$H" \
+     -H 'Content-Type: application/json' -d '{"retention.ms":"259200000"}'          # 200, 3 días
+   curl -s -X PATCH $KA/topics/areasverdes.reportes.eventos/configs -H "$H" \
+     -H 'Content-Type: application/json' -d '{"cleanup.policy":"compact"}'          # 409 protegido
+   curl -s -o /dev/null -w '%{http_code}\n' -X DELETE $KA/topics/areasverdes.reportes.eventos -H "$H"   # 409
+   ```
+9. **Verificación del contrato.** `GET $KA/topics/plataforma/verificacion` muestra ahora la
+   diferencia en `retention.ms` (`cumple: false`); se restablece con
+   `-d '{"retention.ms":"604800000"}'` (o re-ejecutando `crear-topicos.sh`) y vuelve a `cumple: true`.
+
+### Evidencia de prueba local
+
+Resultados obtenidos el **2026-11-07** contra el clúster de [`docker-compose-kafka.yml`](docker-compose-kafka.yml)
+(3 brokers) con los cinco microservicios corriendo en el host. Las pruebas por API usaron tokens
+firmados por un emisor OIDC local de prueba (mismo formato de claims que Entra); la última fila
+repite el recorrido desde el frontend con el **login real de Microsoft Entra External ID**:
+
+| Prueba | Resultado |
+|---|---|
+| Arranque de la plataforma | `kafka-init` terminó con **exit 0**; los **5 tópicos** con **RF 3** e **ISR completo** (3 réplicas in-sync en cada partición) |
+| Consumer groups | Los **6 grupos** (`areas-reportes-sync`, `areas-dlt`, `reportes-auditoria`, `reportes-dlt`, `metricas-tiempo-real`, `metricas-dlt`) en estado **STABLE** |
+| Seguridad de ms-kafka-admin | **401** sin token, **403** con rol Ciudadano, **200** con rol Admin |
+| Verificación del contrato | `GET /api/kafka/topics/plataforma/verificacion` → **`cumple = true`** |
+| Flujo de negocio | 2 reportes (PODA y BASURA) en el área 2 → mantenimiento programado → `EN_CURSO` → `COMPLETADO` produjo **9 eventos**: `REPORTE_CREADO` ×2, `REPORTE_ESTADO_CAMBIADO` ×4, `MANTENIMIENTO_*` ×3 |
+| Coexistencia con RabbitMQ | Los reportes quedaron **`RESUELTO` vía RabbitMQ** (comando de mantenimiento completado); Kafka no intervino en ese cambio |
+| Auditoría (ms-reportes) | `GET /api/reportes/auditoria-mantenimientos` con **3 filas** (programado, iniciado, completado) |
+| Estadística (ms-areas) | Área 2: **`reportesRecibidosTotal = 2`**, **`reportesResueltosTotal = 2`** |
+| Métricas (ms-metricas) | Tiempo promedio de resolución **~12 s** |
+| Orden por key | Todos los eventos del área 2 en la **partición 2** de `areasverdes.reportes.eventos`, offsets **0..5** |
+| DLT | JSON mal formado y evento inválido terminaron en **`areasverdes.reportes.eventos.DLT`**, registrados por `areas-reportes-sync` y `metricas-tiempo-real` (una copia por grupo) |
+| Caída de broker | Simulador a **200 ev/s × 25 s = 5000 eventos** con **0 errores de envío** mientras se detenía `areasverdes-kafka-2`: líderes reasignados, ISR **1,3**; al volver, **0 particiones sub-replicadas** |
+| Consumer lag | El lag de `areas-reportes-sync` llegó a **154** durante la ráfaga y bajó a **0** |
+| Escalado | Con 2 instancias de ms-metricas (8084 y 8094) el grupo `metricas-tiempo-real` tuvo **12 miembros** y **ambas procesaron** eventos (**5786 / 223** en una segunda corrida: el reparto depende de qué particiones reciben los casos del simulador) |
+| Integración con Azure (Entra External ID) | Microservicios con `AZURE_ISSUER_URI` del tenant CIAM y `AZURE_API_CLIENT_ID` de `areas-verdes-api`; login real en el frontend con una cuenta **Admin**. Con el access token de MSAL: panel **Kafka** (clúster, verificación del contrato, tópicos y consumer groups) → **200** en ms-kafka-admin; panel **Métricas en vivo** con el stream SSE `GET /api/metricas/stream` → **200** autenticado por `Authorization: Bearer` (sin token en la URL); simulador iniciado desde la UI → **202** y métricas actualizándose en vivo; mensaje inválido desde la UI → visible en el DLT. Sin respuestas 401/403 en los logs |
+
+### Nota para la presentación: rúbrica EP5
+
+Mapeo de cada indicador de la EP5 (nombres resumidos) a los archivos donde se demuestra:
+
+| # | Indicador | Archivos / evidencia |
+|---|---|---|
+| 1 | Justificación de Kafka frente a RabbitMQ y arquitectura combinada | [Por qué Kafka además de RabbitMQ](#por-qué-kafka-además-de-rabbitmq) (tabla + diagrama), comentarios de [`docker-compose-kafka.yml`](docker-compose-kafka.yml) y de cada `KafkaConfig` |
+| 2 | Infraestructura del clúster (multi-broker, replicación, tolerancia a fallos) | [`docker-compose-kafka.yml`](docker-compose-kafka.yml), [`crear-topicos.sh`](scripts/kafka/crear-topicos.sh), demo paso 5 |
+| 3 | Diseño de tópicos, particiones, retención y key | [`crear-topicos.sh`](scripts/kafka/crear-topicos.sh), [`KafkaTopics` (ms-areas)](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/KafkaTopics.java), `topicosAreasVerdes` en [`KafkaConfig` (ms-areas)](ms-areas/src/main/java/com/areasverdes/areas/config/KafkaConfig.java), `kafka-admin.plataforma` en [`application.yml`](ms-kafka-admin/src/main/resources/application.yml) |
+| 4 | Productores confiables y contrato de eventos | [`ReporteKafkaProducer`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/ReporteKafkaProducer.java), [`ReporteKafkaEventRelay`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/ReporteKafkaEventRelay.java), [`MantenimientoKafkaProducer`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/MantenimientoKafkaProducer.java), [`KafkaOutboxRelay`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/KafkaOutboxRelay.java), `spring.kafka.producer` de cada `application.yml` |
+| 5 | Consumidores y consumer groups (paralelismo, rebalanceo) | [`ReporteKafkaListener`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/ReporteKafkaListener.java), [`MantenimientoKafkaListener`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/MantenimientoKafkaListener.java), [`ReporteEventosListener`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/ReporteEventosListener.java), [`AsignacionParticiones`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/AsignacionParticiones.java), demo paso 4 |
+| 6 | Manejo de errores, reintentos y DLT | `kafkaErrorHandler` en [ms-areas](ms-areas/src/main/java/com/areasverdes/areas/config/KafkaConfig.java), [ms-reportes](ms-reportes/src/main/java/com/areasverdes/reportes/config/KafkaConfig.java) y [ms-metricas](ms-metricas/src/main/java/com/areasverdes/metricas/config/KafkaConfig.java); [`ReporteDltListener`](ms-areas/src/main/java/com/areasverdes/areas/messaging/kafka/ReporteDltListener.java), [`MantenimientoDltListener`](ms-reportes/src/main/java/com/areasverdes/reportes/messaging/kafka/MantenimientoDltListener.java), [`DltListener`](ms-metricas/src/main/java/com/areasverdes/metricas/messaging/kafka/DltListener.java); demo paso 7 |
+| 7 | Microservicio administrador de Kafka | [`KafkaAdminService`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/service/KafkaAdminService.java), [`TopicAdminController`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/controller/TopicAdminController.java), [`ConsumerGroupAdminController`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/controller/ConsumerGroupAdminController.java), [`ReglasConfigTopico`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/service/ReglasConfigTopico.java), `KafkaAdminSecurityTest`; demo pasos 8 y 9 |
+| 8 | Monitoreo (consumer lag, ISR) y retención | [`describir.sh`](scripts/kafka/describir.sh), [`OffsetParticionResponse`](ms-kafka-admin/src/main/java/com/areasverdes/kafkaadmin/dto/OffsetParticionResponse.java), Kafka UI (8090), [`cambiar-config.sh`](scripts/kafka/cambiar-config.sh); demo pasos 6 y 8 |
+| 9 | Procesamiento en tiempo real e integración con el frontend | [`MetricasService`](ms-metricas/src/main/java/com/areasverdes/metricas/service/MetricasService.java), [`MetricasStreamService`](ms-metricas/src/main/java/com/areasverdes/metricas/service/MetricasStreamService.java), [`SimuladorEventosService`](ms-metricas/src/main/java/com/areasverdes/metricas/simulador/SimuladorEventosService.java), [`metricas-tiempo-real.component.ts`](frontend/src/app/features/admin/metricas-tiempo-real/metricas-tiempo-real.component.ts), [`kafka-panel.component.ts`](frontend/src/app/features/admin/kafka-panel/kafka-panel.component.ts); demo pasos 2 y 3 |
+
 ## Despliegue en la nube
 
 Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
@@ -1344,5 +2003,10 @@ Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
 ```bash
 cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor + Pub/Sub + cliente RPC + outbox
 cd ms-areas    && mvn test   # JUnit: mantenimientos + outbox/relay/confirms + suscriptor Pub/Sub + servidor RPC
+cd ms-metricas    && mvn test   # JUnit: seguridad, contrato de eventos, métricas, simulador, Kafka embebido
+cd ms-kafka-admin && mvn test   # JUnit: seguridad, API (400/404/409/503), reglas de configs, contrato de plataforma
 cd frontend    && npm test   # Karma/Jasmine
 ```
+
+Los tests de Kafka de ms-areas, ms-reportes, ms-metricas y ms-kafka-admin usan el broker embebido de
+`spring-kafka-test` (RF 1); no necesitan el clúster de Docker.

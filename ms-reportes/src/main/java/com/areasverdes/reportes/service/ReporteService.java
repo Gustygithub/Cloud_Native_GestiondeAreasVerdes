@@ -8,13 +8,17 @@ import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
 import com.areasverdes.reportes.event.ReporteEvent;
 import com.areasverdes.reportes.event.ReporteEventPublisher;
+import com.areasverdes.reportes.messaging.kafka.ReporteKafkaEvent;
 import com.areasverdes.reportes.repository.CiudadanoRepository;
 import com.areasverdes.reportes.repository.ReporteRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class ReporteService {
@@ -25,15 +29,23 @@ public class ReporteService {
     private final ValidadorArea validadorArea;
     /** Eventos de dominio: se guardan en el outbox en la misma transacción (Transactional Outbox). */
     private final ReporteEventPublisher eventPublisher;
+    /**
+     * Stream de Kafka (areasverdes.reportes.eventos): se publica un ReporteKafkaEvent como
+     * ApplicationEvent dentro de la transacción y ReporteKafkaEventRelay lo envía tras el commit.
+     * Es independiente del outbox de RabbitMQ.
+     */
+    private final ApplicationEventPublisher applicationEvents;
 
     public ReporteService(ReporteRepository reporteRepository,
                            CiudadanoRepository ciudadanoRepository,
                            ValidadorArea validadorArea,
-                           ReporteEventPublisher eventPublisher) {
+                           ReporteEventPublisher eventPublisher,
+                           ApplicationEventPublisher applicationEvents) {
         this.reporteRepository = reporteRepository;
         this.ciudadanoRepository = ciudadanoRepository;
         this.validadorArea = validadorArea;
         this.eventPublisher = eventPublisher;
+        this.applicationEvents = applicationEvents;
     }
 
     @Transactional
@@ -55,6 +67,8 @@ public class ReporteService {
         Reporte guardado = reporteRepository.save(reporte);
         // reporte.creado.<categoria>: queda en el outbox con el reporte; OutboxRelay lo envía tras el commit.
         eventPublisher.publicar(ReporteEvent.de(guardado));
+        // Kafka: REPORTE_CREADO (sale después del commit).
+        applicationEvents.publishEvent(ReporteKafkaEvent.creado(guardado));
         return guardado;
     }
 
@@ -78,12 +92,14 @@ public class ReporteService {
     @Transactional
     public Reporte actualizarEstado(Long id, EstadoReporte nuevoEstado) {
         Reporte reporte = obtenerReporte(id);
+        EstadoReporte estadoAnterior = reporte.getEstado();
         boolean pasaAResuelto = esTransicionAResuelto(reporte, nuevoEstado);
         reporte.setEstado(nuevoEstado);
         Reporte guardado = reporteRepository.save(reporte);
         if (pasaAResuelto) {
             eventPublisher.publicar(ReporteEvent.de(guardado));
         }
+        publicarCambioEstadoKafka(guardado, estadoAnterior);
         return guardado;
     }
 
@@ -100,7 +116,9 @@ public class ReporteService {
     public List<Reporte> cambiarEstadoLote(List<Long> reporteIds, EstadoReporte nuevoEstado, Long mantenimientoId) {
         List<Reporte> reportes = reporteRepository.findByIdIn(reporteIds);
         List<Reporte> resueltosAhora = new ArrayList<>();
+        Map<Reporte, EstadoReporte> estadosAnteriores = new LinkedHashMap<>();
         for (Reporte reporte : reportes) {
+            estadosAnteriores.put(reporte, reporte.getEstado());
             if (esTransicionAResuelto(reporte, nuevoEstado)) {
                 resueltosAhora.add(reporte);
             }
@@ -113,7 +131,17 @@ public class ReporteService {
         // reporte.resuelto.<categoria>: uno por reporte que RECIÉN pasó a RESUELTO. Si el mensaje
         // de mantenimiento se reentrega (idempotente), los que ya estaban resueltos no se republican.
         resueltosAhora.forEach(r -> eventPublisher.publicar(ReporteEvent.de(r)));
+        // Kafka: REPORTE_ESTADO_CAMBIADO por cada reporte cuyo estado realmente cambió (una
+        // reentrega del mismo mantenimiento no genera eventos repetidos).
+        estadosAnteriores.forEach(this::publicarCambioEstadoKafka);
         return guardados;
+    }
+
+    /** REPORTE_ESTADO_CAMBIADO solo si el estado cambió (aplicar el mismo estado no es un cambio). */
+    private void publicarCambioEstadoKafka(Reporte reporte, EstadoReporte estadoAnterior) {
+        if (reporte.getEstado() != estadoAnterior) {
+            applicationEvents.publishEvent(ReporteKafkaEvent.estadoCambiado(reporte, estadoAnterior));
+        }
     }
 
     private static boolean esTransicionAResuelto(Reporte reporte, EstadoReporte nuevoEstado) {

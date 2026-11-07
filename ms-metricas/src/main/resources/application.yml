@@ -1,0 +1,102 @@
+spring:
+  application:
+    name: ms-metricas
+  jackson:
+    serialization:
+      # Instant como ISO-8601 (contrato de los eventos y respuestas REST).
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+  # Apache Kafka: plataforma de streaming que COMPLEMENTA a RabbitMQ (no lo reemplaza).
+  # Los valores siguen el contrato compartido; los serializadores/deserializadores se arman por código en
+  # KafkaConfig con el ObjectMapper de Spring, pero se dejan declarados acá para documentar el contrato.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    client-id: ms-metricas
+    producer:
+      # acks=all + idempotencia: el broker confirma solo cuando todas las réplicas en sincronía tienen el mensaje,
+      # y los reintentos no duplican ni desordenan (max.in.flight <= 5).
+      acks: all
+      retries: 10
+      batch-size: 32768
+      compression-type: lz4
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 120000
+        request.timeout.ms: 30000
+        linger.ms: 10
+        spring.json.add.type.headers: false
+    consumer:
+      group-id: metricas-tiempo-real
+      auto-offset-reset: earliest
+      # El offset se confirma después de procesar cada registro (ack-mode=record): at-least-once.
+      enable-auto-commit: false
+      max-poll-records: 100
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        isolation.level: read_committed
+        session.timeout.ms: 45000
+        heartbeat.interval.ms: 3000
+        max.poll.interval.ms: 300000
+        partition.assignment.strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        spring.json.use.type.headers: false
+        spring.json.value.default.type: com.areasverdes.metricas.dto.ReporteKafkaEvent
+        spring.json.trusted.packages: "com.areasverdes.*"
+    listener:
+      ack-mode: record
+      concurrency: 3
+      missing-topics-fatal: false
+
+server:
+  port: ${SERVER_PORT:8084}
+
+app:
+  kafka:
+    # false = no se crean listeners ni tópicos y no se publica en Kafka (los productores loguean y omiten).
+    habilitado: ${KAFKA_HABILITADO:true}
+    topicos:
+      # En el clúster de 3 brokers: RF 3 y min.insync.replicas 2 (tolera la caída de 1 broker sin perder escrituras).
+      replicas: ${KAFKA_TOPICOS_REPLICAS:3}
+      min-isr: ${KAFKA_TOPICOS_MIN_ISR:2}
+    consumidor:
+      # Hilos consumidores por tópico en esta instancia (cada uno toma particiones del grupo metricas-tiempo-real).
+      concurrencia: ${KAFKA_CONCURRENCIA:3}
+    reintentos:
+      intervalo-inicial-ms: 1000
+      multiplicador: 2.0
+      maximo: 3
+    snapshot:
+      # Debounce de la publicación al tópico compactado areasverdes.metricas.area.
+      intervalo-ms: 5000
+      # Al arrancar se lee el tópico compactado completo (estado previo por área) antes de iniciar los
+      # listeners de eventos; este es el tope de espera si el broker no responde.
+      espera-carga-inicial-ms: 15000
+    simulador:
+      max-eventos-por-segundo: 500
+      max-duracion-segundos: 3600
+    sse:
+      timeout-ms: 1800000
+      intervalo-ms: 1000
+
+security:
+  jwt:
+    # Issuer completo del tenant (External ID / CIAM: <guid>.ciamlogin.com/<guid>/v2.0).
+    issuer-uri: ${AZURE_ISSUER_URI:}
+    audience: ${AZURE_API_CLIENT_ID:CHANGE_ME}
+  cors:
+    # Orígenes del navegador que pueden llamar a la API. En CORS_ALLOWED_ORIGINS van separados
+    # por comas (p. ej. https://admin.ejemplo.cl,http://localhost:4200). Vacío = ninguno.
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200}
+
+logging:
+  pattern:
+    # MDC contextual: cada línea del procesamiento de un mensaje lleva tópico, partición, offset y eventId.
+    level: "%5p [%X{kafkaTopico:-}-%X{kafkaParticion:-}@%X{kafkaOffset:-} eventId=%X{eventId:-}]"
+  level:
+    org.springframework.security: INFO
+    org.apache.kafka: WARN

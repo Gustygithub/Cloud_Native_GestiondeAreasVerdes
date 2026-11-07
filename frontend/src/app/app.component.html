@@ -15,8 +15,14 @@
           <span class="ico">📝</span> {{ auth.hasRole('Admin') ? 'Reportes' : 'Mis reportes' }}
         </a>
         @if (auth.hasRole('Admin')) {
-          <a routerLink="/admin" routerLinkActive="activo" (click)="cerrarMenu()">
+          <a routerLink="/admin" routerLinkActive="activo" [routerLinkActiveOptions]="{ exact: true }" (click)="cerrarMenu()">
             <span class="ico">🛠️</span> Panel Admin
+          </a>
+          <a routerLink="/admin/metricas" routerLinkActive="activo" (click)="cerrarMenu()">
+            <span class="ico">📈</span> Métricas en vivo
+          </a>
+          <a routerLink="/admin/kafka" routerLinkActive="activo" (click)="cerrarMenu()">
+            <span class="ico">🧵</span> Kafka
           </a>
         }
       </nav>

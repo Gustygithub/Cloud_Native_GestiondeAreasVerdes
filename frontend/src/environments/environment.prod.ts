@@ -13,6 +13,8 @@ export const environment = {
   // (o por las URLs reales de cada microservicio) antes de hacer `npm run build`.
   areasApiBaseUrl: 'https://REEMPLAZAR-areas.example.com/api',
   reportesApiBaseUrl: 'https://REEMPLAZAR-reportes.example.com/api',
+  metricasApiBaseUrl: 'https://REEMPLAZAR-metricas.example.com/api/metricas',
+  kafkaAdminApiBaseUrl: 'https://REEMPLAZAR-kafka-admin.example.com/api/kafka',
 
   azureAd: {
     clientId: '6200423c-0411-4fa5-9c11-cdf38959e059',

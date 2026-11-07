@@ -1,0 +1,167 @@
+<section class="metricas">
+  <header class="page-head">
+    <div>
+      <a routerLink="/admin" class="volver">← Panel Admin</a>
+      <h1>Métricas en tiempo real</h1>
+      <p class="muted">Agregadas por ms-metricas a partir de los tópicos Kafka de reportes y mantenimientos.</p>
+    </div>
+    <span class="conexion" [ngClass]="'conexion-' + modo()" role="status" aria-live="polite">
+      <span class="punto" aria-hidden="true"></span>{{ etiquetaModo() }}
+    </span>
+  </header>
+
+  @if (modo() === 'desconectado') {
+    <div class="alert">🔌 Sin conexión con ms-metricas. Se sigue reintentando; se muestran los últimos datos recibidos.</div>
+  }
+
+  <!-- ===== KPIs ===== -->
+  <div class="kpis">
+    <div class="kpi"><strong>{{ resumen()?.eventosPorMinuto ?? 0 }}</strong><span>Eventos / min</span></div>
+    <div class="kpi"><strong>{{ resumen()?.totalEventosProcesados ?? 0 }}</strong><span>Total procesados</span>
+      <small class="muted">{{ resumen()?.eventosReportes ?? 0 }} reportes · {{ resumen()?.eventosMantenimientos ?? 0 }} mant.</small></div>
+    <div class="kpi"><strong>{{ cantidad(resumen()?.reportesPorEstado, 'PENDIENTE') }}</strong><span>Reportes pendientes</span></div>
+    <div class="kpi"><strong>{{ resumen()?.mantenimientosEnCurso ?? 0 }}</strong><span>Mantenimientos en curso</span></div>
+    <div class="kpi"><strong>{{ formatoDuracion(resumen()?.tiempoPromedioResolucionSegundos) }}</strong><span>Resolución promedio</span></div>
+    <div class="kpi" title="Mensajes de DLT rechazados por el grupo metricas-tiempo-real"><strong>{{ resumen()?.eventosDlt ?? 0 }}</strong><span>Enviados a DLT</span></div>
+  </div>
+
+  <!-- ===== Sparkline eventos/min ===== -->
+  <div class="card">
+    <h2 class="card-title">📈 Eventos por minuto <span class="muted sub">· últimos {{ historial().length }} puntos · máx. {{ sparkline().max }}</span></h2>
+    <svg class="spark" viewBox="0 0 600 120" preserveAspectRatio="none" role="img"
+         [attr.aria-label]="'Eventos por minuto, valor actual ' + (resumen()?.eventosPorMinuto ?? 0)">
+      <line x1="0" y1="119" x2="600" y2="119" class="eje" />
+      @if (sparkline().linea) {
+        <polygon [attr.points]="sparkline().area" class="relleno" />
+        <polyline [attr.points]="sparkline().linea" class="linea" />
+      }
+    </svg>
+    @if (resumen()?.ultimoEvento; as ev) {
+      <p class="muted">Último evento: <code>{{ ev.tipo }}</code> en <code>{{ ev.topico }}</code>
+        · área {{ ev.areaVerdeId ?? '—' }} · origen {{ ev.origen ?? '—' }} · {{ ev.procesadoEn | date: 'HH:mm:ss' }}
+        @if (resumen()?.eventosDuplicadosDescartados) { · {{ resumen()?.eventosDuplicadosDescartados }} duplicados descartados }</p>
+    }
+  </div>
+
+  <div class="columnas">
+    <div class="card">
+      <h2 class="card-title">📊 Reportes por estado</h2>
+      <div class="barras">
+        @for (b of barrasEstado(); track b.clave) {
+          <div class="barra-row">
+            <span>{{ b.label }}</span>
+            <div class="barra-track"><div class="barra-fill" [ngClass]="claseBadge(b.clave)" [style.width.%]="b.pct"></div></div>
+            <strong>{{ b.total }}</strong>
+          </div>
+        }
+      </div>
+    </div>
+    <div class="card">
+      <h2 class="card-title">🏷️ Reportes por categoría</h2>
+      <div class="barras">
+        @for (b of barrasCategoria(); track b.clave) {
+          <div class="barra-row">
+            <span>{{ b.label }}</span>
+            <div class="barra-track"><div class="barra-fill cat" [style.width.%]="b.pct"></div></div>
+            <strong>{{ b.total }}</strong>
+          </div>
+        }
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Simulador ===== -->
+  <div class="card">
+    <h2 class="card-title">🧪 Simulador de eventos</h2>
+    @if (!simuladorDisponible()) {
+      <p class="muted">El simulador no responde (ms-metricas caído o simulador deshabilitado).</p>
+    } @else {
+      <p class="muted">
+        Publica eventos sintéticos en <code>areasverdes.reportes.eventos</code> y <code>areasverdes.mantenimientos.eventos</code>
+        (origen "simulador").
+        @if (simulador()?.activo) {
+          <strong class="activo">En ejecución: {{ simulador()?.eventosEnviados }} enviados a {{ simulador()?.eventosPorSegundo }} ev/s.</strong>
+        }
+      </p>
+      <form class="sim" (ngSubmit)="iniciarSimulador()">
+        <label class="field"><span>Eventos por segundo</span>
+          <input type="number" name="eps" min="1" [max]="maxEventosPorSegundo()" [(ngModel)]="eventosPorSegundo" required />
+        </label>
+        <label class="field"><span>Duración (s)</span>
+          <input type="number" name="dur" min="1" max="3600" [(ngModel)]="duracionSegundos" required />
+        </label>
+        <div class="acciones">
+          <button type="submit" class="btn btn-primary btn-sm" [disabled]="procesando() || simulador()?.activo">Iniciar</button>
+          <button type="button" class="btn btn-outline btn-sm" (click)="detenerSimulador()" [disabled]="procesando() || !simulador()?.activo">Detener</button>
+        </div>
+        <div class="acciones">
+          <label class="field"><span>Mensaje inválido</span>
+            <select name="tipoInvalido" [(ngModel)]="tipoInvalido">
+              @for (t of tiposInvalido; track t.valor) { <option [value]="t.valor">{{ t.label }}</option> }
+            </select>
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" (click)="enviarInvalido()" [disabled]="procesando()">Enviar mensaje inválido</button>
+        </div>
+      </form>
+    }
+    @if (mensaje()) { <div class="aviso" role="status">ℹ️ {{ mensaje() }}</div> }
+    @if (error()) { <div class="alert" role="alert">⚠️ {{ error() }}</div> }
+  </div>
+
+  <!-- ===== Últimos mensajes en DLT ===== -->
+  <div class="card">
+    <h2 class="card-title">☠️ Últimos mensajes en DLT <span class="muted sub">· leídos por el grupo metricas-dlt</span></h2>
+    @if (dltPorGrupo().length) {
+      <p class="muted dlt-grupos">Rechazados por grupo:
+        @for (g of dltPorGrupo(); track g.grupo) { <span class="badge badge-pendiente"><code>{{ g.grupo }}</code> {{ g.total }}</span> }
+      </p>
+    }
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>DLT</th><th>Origen</th><th>Grupo</th><th>Excepción</th><th>Causa</th><th>Recibido</th></tr></thead>
+        <tbody>
+          @for (m of ultimosDlt(); track $index) {
+            <tr>
+              <td><code>{{ m.topicoDlt }}</code></td>
+              <td>{{ m.topicoOriginal ?? '—' }} · p{{ m.particionOriginal ?? '?' }} · off {{ m.offsetOriginal ?? '?' }}</td>
+              <td><code>{{ m.grupoOriginal ?? '—' }}</code></td>
+              <td class="muted">{{ m.excepcion ?? '—' }}</td>
+              <td class="muted">{{ m.causa ?? '—' }}</td>
+              <td class="muted">{{ m.recibidoEn | date: 'HH:mm:ss' }}</td>
+            </tr>
+          } @empty {
+            <tr><td class="empty" colspan="6">Sin mensajes en DLT.</td></tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ===== Tabla por área ===== -->
+  <div class="card">
+    <h2 class="card-title">🌳 Por área verde <span class="muted sub">· último snapshot de areasverdes.metricas.area</span></h2>
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr><th>Área</th><th>Reportes</th><th>Pendientes</th><th>Resueltos</th><th>Mant. en curso</th><th>Completados</th><th>Resolución prom.</th><th>Actualizado</th></tr>
+        </thead>
+        <tbody>
+          @for (a of areas(); track a.areaVerdeId) {
+            <tr>
+              <td><strong>{{ a.areaNombre || 'Área ' + a.areaVerdeId }}</strong></td>
+              <td>{{ a.reportesTotales }}</td>
+              <td>{{ cantidad(a.reportesPorEstado, 'PENDIENTE') }}</td>
+              <td>{{ cantidad(a.reportesPorEstado, 'RESUELTO') }}</td>
+              <td>{{ a.mantenimientosEnCurso }}</td>
+              <td>{{ a.mantenimientosCompletados }}</td>
+              <td>{{ formatoDuracion(a.tiempoPromedioResolucionSegundos) }}</td>
+              <td class="muted">{{ a.actualizadoEn | date: 'HH:mm:ss' }}</td>
+            </tr>
+          } @empty {
+            <tr><td class="empty" colspan="8">Aún no llegan eventos.</td></tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>

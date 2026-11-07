@@ -4,6 +4,10 @@
       <h1>Panel de administración</h1>
       <p class="muted">Métricas, áreas verdes, mantenimientos y mensajería de la comuna.</p>
     </div>
+    <nav class="accesos" aria-label="Streaming con Kafka">
+      <a routerLink="/admin/metricas" class="btn btn-ghost btn-sm">📈 Métricas en tiempo real</a>
+      <a routerLink="/admin/kafka" class="btn btn-ghost btn-sm">🧵 Kafka</a>
+    </nav>
   </header>
 
   @if (error) {

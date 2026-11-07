@@ -199,6 +199,7 @@ textarea { resize: vertical; min-height: 80px; }
 .badge-resuelto, .badge-completado, .badge-activa { color: var(--st-resuelto); background: var(--st-resuelto-bg); }
 .badge-programado { color: var(--st-revision); background: var(--st-revision-bg); }
 .badge-inactiva { color: var(--muted); background: #eef1ef; }
+.badge-error { color: var(--st-error); background: var(--st-error-bg); }
 
 /* ---------- Tablas ---------- */
 .table-wrap { overflow-x: auto; border-radius: var(--radius); }

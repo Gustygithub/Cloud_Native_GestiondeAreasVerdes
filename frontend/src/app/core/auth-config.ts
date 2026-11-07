@@ -77,6 +77,18 @@ export function MSALInterceptorConfigFactory(): MsalInterceptorConfiguration {
     [environment.azureAd.apiScope]
   );
 
+  // ms-metricas (incluye el stream SSE: el Bearer viaja en el header, nunca en la URL)
+  protectedResourceMap.set(
+    environment.metricasApiBaseUrl,
+    [environment.azureAd.apiScope]
+  );
+
+  // ms-kafka-admin
+  protectedResourceMap.set(
+    environment.kafkaAdminApiBaseUrl,
+    [environment.azureAd.apiScope]
+  );
+
   return {
     interactionType: InteractionType.Redirect,
     protectedResourceMap

@@ -9,6 +9,7 @@ import com.areasverdes.reportes.entity.EstadoReporte;
 import com.areasverdes.reportes.entity.Reporte;
 import com.areasverdes.reportes.event.ReporteEvent;
 import com.areasverdes.reportes.event.ReporteEventPublisher;
+import com.areasverdes.reportes.messaging.kafka.ReporteKafkaEvent;
 import com.areasverdes.reportes.repository.CiudadanoRepository;
 import com.areasverdes.reportes.repository.ReporteRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +19,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +27,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -39,6 +42,9 @@ class ReporteServiceTest {
     private ValidadorArea validadorArea;
     @Mock
     private ReporteEventPublisher eventPublisher;
+    /** Eventos de Kafka (ReporteKafkaEvent) que salen después del commit. */
+    @Mock
+    private ApplicationEventPublisher applicationEvents;
 
     @InjectMocks
     private ReporteService reporteService;
@@ -176,5 +182,92 @@ class ReporteServiceTest {
         reporteService.cambiarEstadoLote(List.of(1L), EstadoReporte.EN_MANTENIMIENTO, 9L);
 
         verify(eventPublisher, never()).publicar(any());
+    }
+
+    // ---------------------------------------------------------- Stream Kafka (ApplicationEvent)
+
+    private List<ReporteKafkaEvent> eventosKafka(int cantidad) {
+        ArgumentCaptor<ReporteKafkaEvent> captor = ArgumentCaptor.forClass(ReporteKafkaEvent.class);
+        verify(applicationEvents, times(cantidad)).publishEvent(captor.capture());
+        return captor.getAllValues();
+    }
+
+    @Test
+    void crearReporteEmiteReporteCreadoParaKafka() {
+        when(validadorArea.obtenerArea(1L)).thenReturn(area);
+        when(ciudadanoRepository.findByEmail("ana@example.com"))
+                .thenReturn(Optional.of(new Ciudadano("Ana", "ana@example.com", null)));
+        when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> {
+            Reporte r = inv.getArgument(0);
+            r.setId(15L);
+            return r;
+        });
+
+        ReporteRequest request = new ReporteRequest();
+        request.setAreaVerdeId(1L);
+        request.setDescripcion("Luminaria apagada");
+        request.setCategoria(CategoriaReporte.ILUMINACION);
+        reporteService.crearReporte(request, "ana@example.com", "Ana");
+
+        assertThat(eventosKafka(1)).singleElement().satisfies(e -> {
+            assertThat(e.tipo()).isEqualTo(ReporteKafkaEvent.TIPO_CREADO);
+            assertThat(e.reporteId()).isEqualTo(15L);
+            assertThat(e.areaVerdeId()).isEqualTo(1L);
+            assertThat(e.categoria()).isEqualTo("ILUMINACION");
+            assertThat(e.estadoAnterior()).isNull();
+            assertThat(e.estadoNuevo()).isEqualTo("PENDIENTE");
+        });
+    }
+
+    @Test
+    void elLoteEmiteEstadoCambiadoSoloParaLosReportesQueCambiaron() {
+        Reporte pendiente = reporte(1, CategoriaReporte.PODA, EstadoReporte.PENDIENTE);
+        Reporte yaEnMantenimiento = reporte(2, CategoriaReporte.BASURA, EstadoReporte.EN_MANTENIMIENTO);
+        when(reporteRepository.findByIdIn(List.of(1L, 2L))).thenReturn(List.of(pendiente, yaEnMantenimiento));
+        when(reporteRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.cambiarEstadoLote(List.of(1L, 2L), EstadoReporte.EN_MANTENIMIENTO, 9L);
+
+        assertThat(eventosKafka(1)).singleElement().satisfies(e -> {
+            assertThat(e.tipo()).isEqualTo(ReporteKafkaEvent.TIPO_ESTADO_CAMBIADO);
+            assertThat(e.reporteId()).isEqualTo(1L);
+            assertThat(e.estadoAnterior()).isEqualTo("PENDIENTE");
+            assertThat(e.estadoNuevo()).isEqualTo("EN_MANTENIMIENTO");
+        });
+    }
+
+    @Test
+    void laReentregaIdempotenteDelLoteNoEmiteEventosKafka() {
+        Reporte r1 = reporte(1, CategoriaReporte.PODA, EstadoReporte.EN_MANTENIMIENTO);
+        Reporte r2 = reporte(2, CategoriaReporte.BASURA, EstadoReporte.EN_MANTENIMIENTO);
+        when(reporteRepository.findByIdIn(List.of(1L, 2L))).thenReturn(List.of(r1, r2));
+        when(reporteRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.cambiarEstadoLote(List.of(1L, 2L), EstadoReporte.EN_MANTENIMIENTO, 9L);
+
+        verify(applicationEvents, never()).publishEvent(any());
+    }
+
+    @Test
+    void actualizarAlMismoEstadoNoEmiteEventoKafka() {
+        when(reporteRepository.findById(7L)).thenReturn(Optional.of(reporte(7, CategoriaReporte.PODA, EstadoReporte.EN_REVISION)));
+        when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.actualizarEstado(7L, EstadoReporte.EN_REVISION);
+
+        verify(applicationEvents, never()).publishEvent(any());
+    }
+
+    @Test
+    void actualizarAOtroEstadoEmiteEstadoCambiadoConElEstadoAnterior() {
+        when(reporteRepository.findById(7L)).thenReturn(Optional.of(reporte(7, CategoriaReporte.PODA, EstadoReporte.PENDIENTE)));
+        when(reporteRepository.save(any(Reporte.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        reporteService.actualizarEstado(7L, EstadoReporte.EN_REVISION);
+
+        assertThat(eventosKafka(1)).singleElement().satisfies(e -> {
+            assertThat(e.estadoAnterior()).isEqualTo("PENDIENTE");
+            assertThat(e.estadoNuevo()).isEqualTo("EN_REVISION");
+        });
     }
 }

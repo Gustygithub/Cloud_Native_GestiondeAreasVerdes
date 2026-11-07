@@ -24,6 +24,51 @@ spring:
           max-attempts: 3
           initial-interval: 1000ms
           multiplier: 2
+  # Apache Kafka: plataforma de streaming que COMPLEMENTA a RabbitMQ. ms-areas publica el stream
+  # "areasverdes.mantenimientos.eventos" (auditoría) y consume "areasverdes.reportes.eventos"
+  # (grupo areas-reportes-sync) para la analítica histórica por área. Los flujos RabbitMQ
+  # (outbox, pub/sub, RPC, DLQ) no cambian.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    client-id: ms-areas
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 10
+      batch-size: 32768
+      compression-type: lz4
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 120000
+        request.timeout.ms: 30000
+        linger.ms: 10
+        # Tope de espera de send() si no hay metadata (broker caído). El envío corre en el hilo del
+        # KafkaOutboxRelay (nunca en el hilo HTTP), así que solo retrasa el próximo reintento.
+        max.block.ms: ${KAFKA_MAX_BLOCK_MS:10000}
+        spring.json.add.type.headers: false
+    consumer:
+      group-id: areas-reportes-sync
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 100
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        spring.json.use.type.headers: false
+        spring.json.value.default.type: com.areasverdes.areas.messaging.kafka.ReporteKafkaEvent
+        spring.json.trusted.packages: "com.areasverdes.*"
+        isolation.level: read_committed
+        session.timeout.ms: 45000
+        heartbeat.interval.ms: 3000
+        max.poll.interval.ms: 300000
+        partition.assignment.strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+    listener:
+      ack-mode: record
+      concurrency: 2
+      missing-topics-fatal: false
 
 # Transactional Outbox: los eventos se guardan con el cambio de datos y OutboxRelay los publica,
 # marcándolos ENVIADO solo con el confirm del broker (ver README "Ack del productor y Transactional Outbox").
@@ -37,6 +82,26 @@ outbox:
   retencion-enviados-dias: 7     # limpieza de ENVIADO
   limpieza-intervalo-ms: 3600000
   alerta-pendientes-ms: 60000    # PENDIENTE más viejo que esto → alerta
+
+# Propiedades propias de Kafka (los nombres de tópicos están en KafkaTopics).
+app:
+  kafka:
+    # false: no se crean listeners ni tópicos y los productores solo loguean (sin enviar).
+    habilitado: ${KAFKA_HABILITADO:true}
+    topicos:
+      replicas: ${KAFKA_TOPICOS_REPLICAS:3}
+      min-isr: ${KAFKA_TOPICOS_MIN_ISR:2}
+    reintentos:
+      # ExponentialBackOff del DefaultErrorHandler: 1 s, 2 s, 4 s (máx. 3 reintentos) → DLT.
+      intervalo-inicial-ms: 1000
+      multiplicador: 2.0
+      maximo: 3
+    # Outbox propio del stream de mantenimientos (independiente del outbox de RabbitMQ): el evento se
+    # guarda con el mantenimiento y KafkaOutboxRelay lo publica y lo borra recién con el ack de Kafka.
+    outbox:
+      intervalo-ms: 5000           # red de seguridad (además del envío tras cada commit)
+      timeout-envio-ms: 30000      # espera máxima del ack por evento
+      backoff-maximo-ms: 60000     # reintentos a 2 s, 4 s, 8 s… hasta 60 s (sin descartar eventos)
 
 server:
   port: ${SERVER_PORT:8082}

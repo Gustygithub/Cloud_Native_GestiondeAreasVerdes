@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { AreaVerdeService } from '../../core/services/area-verde.service';
 import { MantenimientoService } from '../../core/services/mantenimiento.service';
 import { ReporteService } from '../../core/services/reporte.service';
@@ -10,7 +11,7 @@ import { AreaVerde, CategoriaReporte, EstadoMantenimiento, EstadoReporte, Manten
 @Component({
   selector: 'app-admin',
   standalone: true,
-  imports: [CommonModule, FormsModule, MensajeriaPanelComponent],
+  imports: [CommonModule, FormsModule, RouterLink, MensajeriaPanelComponent],
   templateUrl: './admin.component.html',
   styleUrl: './admin.component.scss'
 })

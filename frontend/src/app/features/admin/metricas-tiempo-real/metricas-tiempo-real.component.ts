@@ -1,0 +1,178 @@
+import { CommonModule } from '@angular/common';
+import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { Observable, of, timer } from 'rxjs';
+import { catchError, switchMap } from 'rxjs/operators';
+import {
+  EstadoSimulador, MetricasAreaSnapshot, MetricasResumen, ModoConexion, TipoMensajeInvalido
+} from '../../../core/models/metricas.model';
+import { mensajeErrorBackend } from '../../../core/services/mensaje-error';
+import { MetricasService } from '../../../core/services/metricas.service';
+
+/** Puntos que conserva el sparkline de eventos/min. */
+export const PUNTOS_SPARKLINE = 60;
+
+interface Barra { clave: string; label: string; total: number; pct: number; }
+
+const ETIQUETAS_ESTADO: Record<string, string> = {
+  PENDIENTE: 'Pendiente', EN_REVISION: 'En revisión', EN_MANTENIMIENTO: 'En mantenimiento', RESUELTO: 'Resuelto'
+};
+const ETIQUETAS_CATEGORIA: Record<string, string> = {
+  BASURA: 'Basura', PODA: 'Poda', ILUMINACION: 'Iluminación', JUEGOS_DANADOS: 'Juegos dañados', OTRO: 'Otro'
+};
+
+/**
+ * Panel "Métricas en tiempo real": muestra lo que ms-metricas agrega a partir de los
+ * tópicos Kafka de reportes y mantenimientos, y permite generar carga con el simulador.
+ */
+@Component({
+  selector: 'app-metricas-tiempo-real',
+  standalone: true,
+  imports: [CommonModule, FormsModule, RouterLink],
+  templateUrl: './metricas-tiempo-real.component.html',
+  styleUrl: './metricas-tiempo-real.component.scss'
+})
+export class MetricasTiempoRealComponent implements OnInit {
+  private readonly metricas = inject(MetricasService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly modo = signal<ModoConexion>('conectando');
+  readonly resumen = signal<MetricasResumen | null>(null);
+  /** eventos/min muestreados como máximo una vez por segundo. */
+  readonly historial = signal<number[]>([]);
+  readonly simulador = signal<EstadoSimulador | null>(null);
+  readonly simuladorDisponible = signal(true);
+  readonly procesando = signal(false);
+  readonly mensaje = signal('');
+  readonly error = signal('');
+
+  eventosPorSegundo = 10;
+  duracionSegundos = 60;
+  tipoInvalido: TipoMensajeInvalido = 'json';
+  readonly tiposInvalido: { valor: TipoMensajeInvalido; label: string }[] = [
+    { valor: 'json', label: 'JSON mal formado' },
+    { valor: 'validacion', label: 'Sin campos obligatorios' }
+  ];
+
+  private ultimaMuestra = 0;
+
+  readonly etiquetaModo = computed(() => ({
+    'conectando': 'Conectando…', 'en-vivo': 'En vivo', 'polling': 'Polling (cada 2 s)', 'desconectado': 'Desconectado'
+  })[this.modo()]);
+
+  readonly barrasEstado = computed(() => this.barras(this.resumen()?.reportesPorEstado, ETIQUETAS_ESTADO));
+  readonly barrasCategoria = computed(() => this.barras(this.resumen()?.reportesPorCategoria, ETIQUETAS_CATEGORIA));
+
+  /** Vista global por área: MetricasGlobalesResponse.areas (snapshots del tópico compactado + parte propia). */
+  readonly areas = computed<MetricasAreaSnapshot[]>(() =>
+    [...(this.resumen()?.areas ?? [])].sort((a, b) => b.reportesTotales - a.reportesTotales));
+
+  /** eventosDltPorGrupo como lista ordenada (grupo → mensajes rechazados). */
+  readonly dltPorGrupo = computed(() =>
+    Object.entries(this.resumen()?.eventosDltPorGrupo ?? {})
+      .map(([grupo, total]) => ({ grupo, total }))
+      .sort((a, b) => b.total - a.total || a.grupo.localeCompare(b.grupo)));
+
+  /** Tope de eventos/s que acepta el backend (EstadoSimuladorResponse.maxEventosPorSegundo). */
+  readonly maxEventosPorSegundo = computed(() => this.simulador()?.maxEventosPorSegundo || 500);
+
+  readonly ultimosDlt = computed(() => this.resumen()?.ultimosMensajesDlt ?? []);
+
+  /** Coordenadas del sparkline en un viewBox de 600×120. */
+  readonly sparkline = computed(() => {
+    const datos = this.historial();
+    if (datos.length < 2) return { linea: '', area: '', max: Math.max(0, ...datos) };
+    const max = Math.max(1, ...datos);
+    const paso = 600 / (PUNTOS_SPARKLINE - 1);
+    const x0 = 600 - (datos.length - 1) * paso;
+    const pts = datos.map((v, i) => `${(x0 + i * paso).toFixed(1)},${(115 - (v / max) * 105).toFixed(1)}`);
+    return { linea: pts.join(' '), area: `${x0.toFixed(1)},120 ${pts.join(' ')} 600,120`, max };
+  });
+
+  ngOnInit(): void {
+    this.metricas.stream()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(({ modo, resumen }) => {
+        this.modo.set(modo);
+        if (resumen) this.aplicar(resumen);
+      });
+
+    timer(0, 3000).pipe(
+      switchMap(() => this.metricas.estadoSimulador().pipe(catchError(() => of(null)))),
+      takeUntilDestroyed(this.destroyRef)
+    ).subscribe(estado => {
+      this.simuladorDisponible.set(estado !== null);
+      if (estado) this.simulador.set(estado);
+    });
+  }
+
+  /** Registra un resumen nuevo (incluye la vista por área) y muestrea eventos/min para el sparkline. */
+  aplicar(resumen: MetricasResumen, ahora = Date.now()): void {
+    this.resumen.set(resumen);
+    const valor = resumen.eventosPorMinuto ?? 0;
+    this.historial.update(h => {
+      if (h.length > 0 && ahora - this.ultimaMuestra < 900) {
+        return [...h.slice(0, -1), valor];
+      }
+      this.ultimaMuestra = ahora;
+      return [...h, valor].slice(-PUNTOS_SPARKLINE);
+    });
+  }
+
+  iniciarSimulador(): void {
+    this.ejecutar(this.metricas.iniciarSimulador(Number(this.eventosPorSegundo), Number(this.duracionSegundos)),
+      e => { this.simulador.set(e); return `Simulador iniciado: ${e.eventosPorSegundo} ev/s durante ${e.duracionSegundos} s.`; });
+  }
+
+  detenerSimulador(): void {
+    this.ejecutar(this.metricas.detenerSimulador(), e => { this.simulador.set(e); return 'Simulador detenido.'; });
+  }
+
+  enviarInvalido(): void {
+    this.ejecutar(this.metricas.enviarInvalido(this.tipoInvalido),
+      r => r.mensaje || `Mensaje inválido (${r.tipo}) publicado en ${r.topico}; el consumidor lo enviará a ` +
+        `${r.topicoDltEsperado} sin reintentar.`);
+  }
+
+  formatoDuracion(segundos: number | null | undefined): string {
+    if (segundos === null || segundos === undefined || !Number.isFinite(segundos)) return '—';
+    const s = Math.round(segundos);
+    if (s < 60) return `${s} s`;
+    const min = Math.floor(s / 60);
+    if (min < 60) return `${min} min`;
+    const h = Math.floor(min / 60);
+    if (h < 48) return `${h} h ${min % 60} min`;
+    return `${Math.floor(h / 24)} d ${h % 24} h`;
+  }
+
+  cantidad(mapa: Record<string, number> | undefined, clave: string): number {
+    return mapa?.[clave] ?? 0;
+  }
+
+  claseBadge(e: string): string { return 'badge-' + e.toLowerCase(); }
+
+  private barras(mapa: Record<string, number> | undefined, etiquetas: Record<string, string>): Barra[] {
+    const claves = Object.keys(etiquetas);
+    const total = claves.reduce((s, k) => s + (mapa?.[k] ?? 0), 0) || 1;
+    return claves.map(clave => {
+      const t = mapa?.[clave] ?? 0;
+      return { clave, label: etiquetas[clave], total: t, pct: Math.round((t / total) * 100) };
+    });
+  }
+
+  private ejecutar<T>(obs: Observable<T>, exito: (r: T) => string): void {
+    this.procesando.set(true);
+    this.error.set('');
+    this.mensaje.set('');
+    obs.subscribe({
+      next: r => { this.mensaje.set(exito(r)); this.procesando.set(false); },
+      error: err => { this.error.set(this.mensajeError(err)); this.procesando.set(false); }
+    });
+  }
+
+  private mensajeError(err: unknown): string {
+    return mensajeErrorBackend(err, 'ms-metricas');
+  }
+}
