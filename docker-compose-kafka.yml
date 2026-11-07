@@ -1,0 +1,193 @@
+# Plataforma de streaming Apache Kafka para desarrollo local.
+# COMPLEMENTA a RabbitMQ (docker-compose.yml), no lo reemplaza: RabbitMQ sigue
+# resolviendo comandos/RPC/DLQ/outbox; Kafka aporta el log de eventos
+# particionado, replicado y re-leíble por varios consumer groups.
+#
+# Topología: 1 ZooKeeper + 3 brokers (RF 3, min.insync.replicas 2 => tolera la
+# caída de 1 broker sin perder escrituras con acks=all) + Kafka UI + kafka-init.
+#
+# Uso:
+#   docker compose -f docker-compose-kafka.yml up -d
+#   Kafka UI:    http://localhost:8090 (solo loopback, solo lectura por defecto)
+#   Bootstrap desde el host:       localhost:9092,localhost:9093,localhost:9094
+#   Bootstrap desde la red docker: kafka-1:29092,kafka-2:29092,kafka-3:29092
+#   Diagnóstico: docker exec areasverdes-kafka-1 bash /scripts/describir.sh
+#
+# Listeners: PLAINTEXT (29092) es el interno entre brokers/contenedores;
+# PLAINTEXT_HOST (9092/9093/9094) anuncia localhost para los microservicios
+# que corren en la máquina anfitriona.
+
+x-kafka-comun: &kafka-comun
+  image: confluentinc/cp-kafka:7.5.0
+  restart: unless-stopped
+  depends_on:
+    zookeeper:
+      condition: service_healthy
+  networks:
+    - areasverdes-kafka
+
+x-kafka-entorno: &kafka-entorno
+  KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  # Los tópicos se crean explícitamente (kafka-init / KafkaAdmin), nunca por un typo.
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_NUM_PARTITIONS: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  # Tópicos internos (offsets de consumer groups y transacciones) también replicados.
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  # Evita elegir como líder una réplica desactualizada (pérdida de datos).
+  KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: "false"
+  # Pequeña espera para que el primer rebalanceo agrupe a todos los consumidores.
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 3000
+  KAFKA_LOG4J_ROOT_LOGLEVEL: WARN
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: areasverdes-zookeeper
+    restart: unless-stopped
+    # Sin puerto publicado: solo los brokers y Kafka UI (red docker) usan ZooKeeper.
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
+    healthcheck:
+      test: ["CMD-SHELL", "zookeeper-shell localhost:2181 ls / > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - areasverdes-kafka
+
+  kafka-1:
+    <<: *kafka-comun
+    container_name: areasverdes-kafka-1
+    hostname: kafka-1
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      <<: *kafka-entorno
+      KAFKA_BROKER_ID: 1
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:29092,PLAINTEXT_HOST://localhost:9092
+    volumes:
+      - kafka1_data:/var/lib/kafka/data
+      - ./scripts/kafka:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server kafka-1:29092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  kafka-2:
+    <<: *kafka-comun
+    container_name: areasverdes-kafka-2
+    hostname: kafka-2
+    ports:
+      - "127.0.0.1:9093:9093"
+    environment:
+      <<: *kafka-entorno
+      KAFKA_BROKER_ID: 2
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:29092,PLAINTEXT_HOST://localhost:9093
+    volumes:
+      - kafka2_data:/var/lib/kafka/data
+      - ./scripts/kafka:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server kafka-2:29092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  kafka-3:
+    <<: *kafka-comun
+    container_name: areasverdes-kafka-3
+    hostname: kafka-3
+    ports:
+      - "127.0.0.1:9094:9094"
+    environment:
+      <<: *kafka-entorno
+      KAFKA_BROKER_ID: 3
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:29092,PLAINTEXT_HOST://localhost:9094
+    volumes:
+      - kafka3_data:/var/lib/kafka/data
+      - ./scripts/kafka:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server kafka-3:29092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # One-shot: crea los tópicos del contrato (idempotente) cuando los 3 brokers están sanos,
+  # re-aplica sus configs y verifica particiones/RF. Es OBLIGATORIO: el clúster no
+  # auto-crea tópicos, y sin los .DLT el DeadLetterPublishingRecoverer no puede publicar.
+  # Verificar que terminó bien: docker compose -f docker-compose-kafka.yml ps -a kafka-init
+  # (debe mostrar 'Exited (0)'; exit 2 = deriva de particiones/RF respecto al contrato).
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: areasverdes-kafka-init
+    depends_on:
+      kafka-1:
+        condition: service_healthy
+      kafka-2:
+        condition: service_healthy
+      kafka-3:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP: kafka-1:29092,kafka-2:29092,kafka-3:29092
+      REPLICAS: 3
+      MIN_ISR: 2
+    volumes:
+      - ./scripts/kafka:/scripts:ro
+    entrypoint: ["bash", "/scripts/crear-topicos.sh"]
+    restart: "no"
+    networks:
+      - areasverdes-kafka
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: areasverdes-kafka-ui
+    restart: unless-stopped
+    depends_on:
+      kafka-1:
+        condition: service_healthy
+      kafka-2:
+        condition: service_healthy
+      kafka-3:
+        condition: service_healthy
+    # Solo loopback: la UI no tiene autenticación propia.
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: areasverdes-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+      # Solo lectura por defecto: crear/borrar tópicos, cambiar configs o resetear
+      # offsets se hace vía ms-kafka-admin (JWT Azure AD, rol Admin) o scripts/kafka.
+      # Para habilitar escritura en una demo local: KAFKA_UI_READONLY=false.
+      KAFKA_CLUSTERS_0_READONLY: ${KAFKA_UI_READONLY:-true}
+      DYNAMIC_CONFIG_ENABLED: "false"
+    networks:
+      - areasverdes-kafka
+
+networks:
+  areasverdes-kafka:
+    name: areasverdes-kafka
+
+volumes:
+  zookeeper_data:
+  zookeeper_log:
+  kafka1_data:
+  kafka2_data:
+  kafka3_data:
