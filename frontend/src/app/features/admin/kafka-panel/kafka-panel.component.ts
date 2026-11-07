@@ -7,9 +7,10 @@ import { Observable, of, timer } from 'rxjs';
 import { catchError, filter } from 'rxjs/operators';
 import {
   ClusterInfo, ConfigTopico, ConsumerGroupDetalle, ConsumerGroupResumen, EstrategiaReset, OffsetParticionGrupo,
-  ParticionInfo, TopicoDetalle, TopicoResumen
+  ParticionInfo, TopicoDetalle, TopicoResumen, VerificacionPlataforma
 } from '../../../core/models/kafka.model';
 import { KafkaAdminService } from '../../../core/services/kafka-admin.service';
+import { mensajeErrorBackend } from '../../../core/services/mensaje-error';
 
 const INTERVALO_AUTO_MS = 5000;
 
@@ -64,6 +65,13 @@ export class KafkaPanelComponent implements OnInit {
   resetEstrategia: EstrategiaReset = 'EARLIEST';
   resetValor: number | null = null;
   resetFecha = '';
+  /** ResetOffsetsRequest.crearSiNoExiste: sin esto, un groupId desconocido responde 404. */
+  resetCrearGrupo = false;
+
+  /* Verificación del contrato (GET /topics/plataforma/verificacion) */
+  verificacion: VerificacionPlataforma | null = null;
+  verificando = false;
+  errorVerificacion = '';
 
   autoActualizar = true;
   cargando = false;
@@ -128,6 +136,20 @@ export class KafkaPanelComponent implements OnInit {
       .subscribe(c => { if (c) { this.cluster = c; this.errorCluster = ''; } });
     this.cargarTopicos();
     this.cargarGrupos(() => (this.cargando = false));
+    this.verificarContrato();
+  }
+
+  /** Compara los tópicos de la plataforma con el contrato (existencia, particiones, RF, configs, DLT). */
+  verificarContrato(): void {
+    this.verificando = true;
+    this.kafka.verificarPlataforma().subscribe({
+      next: v => { this.verificacion = v; this.errorVerificacion = ''; this.verificando = false; },
+      error: err => { this.errorVerificacion = this.mensajeError(err); this.verificando = false; }
+    });
+  }
+
+  get topicosFueraDeContrato(): number {
+    return this.verificacion?.topicos.filter(t => !t.cumple).length ?? 0;
   }
 
   /** Lo que cambia solo con el tráfico: offsets y lag. */
@@ -184,27 +206,46 @@ export class KafkaPanelComponent implements OnInit {
 
   isrIncompleto(p: ParticionInfo): boolean { return p.lider === null || p.isr.length < p.replicas.length; }
 
+  /**
+   * PATCH con solo las claves que cambiaron: en los tópicos protegidos el backend rechaza (409)
+   * cualquier cambio de cleanup.policy, aunque sea al mismo valor.
+   */
   guardarConfigs(): void {
     if (!this.topico) return;
-    const configs: Record<string, string> = { 'cleanup.policy': this.cleanupPolicy };
+    const configs: Record<string, string> = {};
+    if (!this.topico.protegido && this.cleanupPolicy !== (this.valorConfig('cleanup.policy') ?? 'delete')) {
+      configs['cleanup.policy'] = this.cleanupPolicy;
+    }
     const retention = String(this.retentionMs).trim();
     if (retention) {
       if (!/^-?\d+$/.test(retention) || Number(retention) < -1) {
         this.error = 'retention.ms debe ser un entero en milisegundos (-1 = sin límite).';
         return;
       }
-      configs['retention.ms'] = retention;
+      if (retention !== this.valorConfig('retention.ms')) configs['retention.ms'] = retention;
+    }
+    if (Object.keys(configs).length === 0) {
+      this.info = 'No hay cambios de configuración que guardar.';
+      return;
     }
     const nombre = this.topico.nombre;
     this.ejecutar(this.kafka.actualizarConfigs(nombre, configs), r => {
       // La respuesta (ConfigsActualizadasResponse) no trae el detalle: se vuelve a leer.
       this.cargarTopico(nombre, true);
-      return `Configuración de ${nombre} actualizada (${Object.keys(r.aplicadas ?? {}).join(', ') || 'sin cambios'}).`;
+      if (this.topico?.protegido) this.verificarContrato();
+      const aplicadas = Object.keys(r.aplicadas ?? {});
+      const restablecidas = r.restablecidas ?? [];
+      return `Configuración de ${r.topico} actualizada (${aplicadas.join(', ') || 'sin cambios'}` +
+        `${restablecidas.length ? '; restablecidas: ' + restablecidas.join(', ') : ''}).`;
     });
   }
 
   aumentarParticiones(): void {
     if (!this.topico || !this.nuevasParticiones) return;
+    if (this.topico.protegido) {
+      this.error = `${this.topico.nombre} es parte de la plataforma de streaming: sus particiones las fija el contrato de tópicos.`;
+      return;
+    }
     const actual = this.topico.particiones;
     const nuevas = Number(this.nuevasParticiones);
     if (nuevas <= actual) {
@@ -219,7 +260,8 @@ export class KafkaPanelComponent implements OnInit {
     this.ejecutar(this.kafka.aumentarParticiones(nombre, nuevas), r => {
       this.cargarTopico(nombre, true);
       this.cargarTopicos();
-      return `${nombre} pasó de ${r.particionesAnteriores} a ${r.particionesActuales} particiones.`;
+      return `${r.nombre} pasó de ${r.particionesAnteriores} a ${r.particionesActuales} particiones` +
+        (r.dltAmpliada ? `; también se amplió su DLT ${r.dltAmpliada} al mismo total.` : '.');
     });
   }
 
@@ -304,7 +346,8 @@ export class KafkaPanelComponent implements OnInit {
       `Los mensajes podrían reprocesarse u omitirse.${aviso}`)) {
       return;
     }
-    this.ejecutar(this.kafka.resetOffsets(groupId, { topico, estrategia: this.resetEstrategia, valor }), r => {
+    const solicitud = { topico, estrategia: this.resetEstrategia, valor, crearSiNoExiste: this.resetCrearGrupo };
+    this.ejecutar(this.kafka.resetOffsets(groupId, solicitud), r => {
       this.cargarGrupo(groupId, false);
       this.cargarGrupos();
       return `Offsets de ${groupId} en ${topico} reseteados (${r.particiones?.length ?? 0} particiones).`;
@@ -344,12 +387,6 @@ export class KafkaPanelComponent implements OnInit {
   }
 
   private mensajeError(err: unknown): string {
-    const e = err as { status?: number; error?: { message?: string } };
-    if (e.status === 0) return 'No hay conexión con ms-kafka-admin.';
-    if (e.status === 403) return 'No tenés permiso para esta acción (403).';
-    if (e.status === 404) return e.error?.message ?? 'No encontrado (404).';
-    if (e.status === 409) return e.error?.message ?? 'Conflicto con el estado actual del clúster (409).';
-    if (e.status === 400) return e.error?.message ?? 'Solicitud inválida (400).';
-    return e.error?.message ?? 'Ocurrió un error al comunicarse con ms-kafka-admin.';
+    return mensajeErrorBackend(err, 'ms-kafka-admin');
   }
 }

@@ -3,11 +3,11 @@ import { Injectable } from '@angular/core';
 import { Observable, defer, of, throwError } from 'rxjs';
 import { delay } from 'rxjs/operators';
 import { environment } from '../../../environments/environment';
-import { DemoKafkaService } from '../demo/demo-kafka.service';
+import { DemoKafkaService, ErrorDemo, errorHttpDemo } from '../demo/demo-kafka.service';
 import {
   ActualizarConfigsRequest, AumentarParticionesRequest, ClusterInfo, ConfigsActualizadas, ConsumerGroupDetalle,
   ConsumerGroupResumen, CrearTopicoRequest, ParticionesActualizadas, ResetOffsetsRequest, ResultadoResetOffsets,
-  TopicoCreado, TopicoDetalle, TopicoResumen
+  TopicoCreado, TopicoDetalle, TopicoResumen, VerificacionPlataforma
 } from '../models/kafka.model';
 
 /**
@@ -62,6 +62,15 @@ export class KafkaAdminService {
     return this.http.delete<void>(`${this.baseUrl}/topics/${encodeURIComponent(nombre)}`);
   }
 
+  /**
+   * GET /topics/plataforma/verificacion: compara los tópicos del contrato (kafka-admin.plataforma)
+   * con el clúster (existencia, particiones, réplicas, configs y DLT con las particiones del origen).
+   */
+  verificarPlataforma(): Observable<VerificacionPlataforma> {
+    if (this.demo) return this.simular(() => this.demoKafka.verificarPlataforma());
+    return this.http.get<VerificacionPlataforma>(`${this.baseUrl}/topics/plataforma/verificacion`);
+  }
+
   /* ---------------- Consumer groups ---------------- */
 
   listarGrupos(): Observable<ConsumerGroupResumen[]> {
@@ -76,7 +85,7 @@ export class KafkaAdminService {
 
   /** El grupo debe estar vacío (sin consumidores activos); si no, el backend responde 409. */
   resetOffsets(groupId: string, req: ResetOffsetsRequest): Observable<ResultadoResetOffsets> {
-    if (this.demo) return this.simular(() => this.demoKafka.resetOffsets(groupId, req.topico, req.estrategia, req.valor));
+    if (this.demo) return this.simular(() => this.demoKafka.resetOffsets(groupId, req));
     return this.http.post<ResultadoResetOffsets>(`${this.baseUrl}/consumer-groups/${encodeURIComponent(groupId)}/reset-offsets`, req);
   }
 
@@ -85,15 +94,19 @@ export class KafkaAdminService {
     return this.http.delete<void>(`${this.baseUrl}/consumer-groups/${encodeURIComponent(groupId)}`);
   }
 
-  /** Ejecuta la operación demo; null = 404 y una excepción = 409, como haría el backend. */
+  /**
+   * Ejecuta la operación demo; null = 404 y una excepción = el status que traiga (ErrorDemo) o 409,
+   * con el mismo cuerpo ErrorResponse {timestamp, status, error, message} que el backend.
+   */
   private simular<T>(fn: () => T | null): Observable<T> {
     return defer(() => {
       try {
         const r = fn();
-        if (r === null) return throwError(() => ({ status: 404, error: { message: 'No encontrado (demo)' } }));
+        if (r === null) return throwError(() => errorHttpDemo(404, 'El recurso no existe (demo)'));
         return of(r).pipe(delay(120));
       } catch (e) {
-        return throwError(() => ({ status: 409, error: { message: (e as Error).message } }));
+        const status = e instanceof ErrorDemo ? e.status : 409;
+        return throwError(() => errorHttpDemo(status, (e as Error).message));
       }
     });
   }

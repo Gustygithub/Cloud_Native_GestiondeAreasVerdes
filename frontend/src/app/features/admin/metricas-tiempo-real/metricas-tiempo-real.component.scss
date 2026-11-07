@@ -53,3 +53,6 @@ code { font-size: .82rem; }
   .columnas { grid-template-columns: 1fr; }
   .barra-row { grid-template-columns: 100px 1fr 36px; }
 }
+
+.dlt-grupos { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.kpi small { display: block; font-size: .75rem; margin-top: .15rem; }

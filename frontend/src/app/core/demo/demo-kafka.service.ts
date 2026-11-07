@@ -1,12 +1,32 @@
 import { Injectable } from '@angular/core';
 import {
   ActualizarConfigsRequest, ClusterInfo, ConfigsActualizadas, ConsumerGroupDetalle, ConsumerGroupResumen,
-  CrearTopicoRequest, EstrategiaReset, MiembroGrupo, ParticionInfo, ParticionesActualizadas, ResultadoResetOffsets,
-  TopicoCreado, TopicoDetalle, TopicoResumen
+  CrearTopicoRequest, DiferenciaContrato, ErrorResponse, MiembroGrupo, ParticionInfo, ParticionesActualizadas,
+  ResetOffsetsRequest, ResultadoResetOffsets, TopicoCreado, TopicoDetalle, TopicoResumen, VerificacionPlataforma
 } from '../models/kafka.model';
 import {
-  EstadoSimulador, MensajeDlt, MetricasArea, MetricasResumen, ResultadoMensajeInvalido, UltimoEvento
+  EstadoSimulador, MensajeDlt, MetricasArea, MetricasAreaSnapshot, MetricasResumen, ResultadoMensajeInvalido,
+  TipoMensajeInvalido, UltimoEvento
 } from '../models/metricas.model';
+
+/** Error de una operación demo con el status HTTP que respondería el backend. */
+export class ErrorDemo extends Error {
+  constructor(readonly status: number, mensaje: string) {
+    super(mensaje);
+  }
+}
+
+const RAZONES: Record<number, string> = {
+  400: 'Bad Request', 404: 'Not Found', 409: 'Conflict', 503: 'Service Unavailable'
+};
+
+/** Error con la forma de HttpErrorResponse y cuerpo ErrorResponse, como el GlobalExceptionHandler. */
+export function errorHttpDemo(status: number, message: string): { status: number; error: ErrorResponse } {
+  return {
+    status,
+    error: { timestamp: new Date().toISOString(), status, error: RAZONES[status] ?? 'Error', message }
+  };
+}
 
 const TOPICO_REPORTES = 'areasverdes.reportes.eventos';
 const TOPICO_MANT = 'areasverdes.mantenimientos.eventos';
@@ -14,10 +34,41 @@ const TOPICO_METRICAS = 'areasverdes.metricas.area';
 
 const ESTADOS = ['PENDIENTE', 'EN_REVISION', 'EN_MANTENIMIENTO', 'RESUELTO'];
 const CATEGORIAS = ['BASURA', 'PODA', 'ILUMINACION', 'JUEGOS_DANADOS', 'OTRO'];
+const SUFIJO_DLT = '.DLT';
+const GRUPO_METRICAS = 'metricas-tiempo-real';
+const MAX_EVENTOS_POR_SEGUNDO = 500;
+const MAX_DURACION_SEGUNDOS = 3600;
+const BROKERS = 3;
 /** Tópicos del contrato: como kafka-admin.protegidos, no se pueden eliminar. */
 const PROTEGIDOS = new Set([
-  TOPICO_REPORTES, TOPICO_MANT, TOPICO_METRICAS, TOPICO_REPORTES + '.DLT', TOPICO_MANT + '.DLT'
+  TOPICO_REPORTES, TOPICO_MANT, TOPICO_METRICAS, TOPICO_REPORTES + SUFIJO_DLT, TOPICO_MANT + SUFIJO_DLT
 ]);
+/** Copia de kafka-admin.plataforma (application.yml de ms-kafka-admin con replicas=3 y min-isr=2). */
+const PLATAFORMA: Record<string, { particiones: number; replicas: number; configs: Record<string, string> }> = {
+  [TOPICO_REPORTES]: {
+    particiones: 6, replicas: 3,
+    configs: { 'cleanup.policy': 'delete', 'retention.ms': '604800000', 'min.insync.replicas': '2' }
+  },
+  [TOPICO_MANT]: {
+    particiones: 3, replicas: 3,
+    configs: { 'cleanup.policy': 'delete', 'retention.ms': '2592000000', 'min.insync.replicas': '2' }
+  },
+  [TOPICO_METRICAS]: {
+    particiones: 3, replicas: 3,
+    configs: {
+      'cleanup.policy': 'compact', 'min.cleanable.dirty.ratio': '0.1', 'segment.ms': '3600000',
+      'delete.retention.ms': '86400000', 'min.insync.replicas': '2'
+    }
+  },
+  [TOPICO_REPORTES + SUFIJO_DLT]: {
+    particiones: 6, replicas: 3,
+    configs: { 'cleanup.policy': 'delete', 'retention.ms': '1209600000', 'min.insync.replicas': '2' }
+  },
+  [TOPICO_MANT + SUFIJO_DLT]: {
+    particiones: 3, replicas: 3,
+    configs: { 'cleanup.policy': 'delete', 'retention.ms': '1209600000', 'min.insync.replicas': '2' }
+  }
+};
 /** Configs que el detalle muestra siempre (con su valor por defecto si no se fijaron). */
 const CONFIGS_POR_DEFECTO: Record<string, string> = {
   'cleanup.policy': 'delete', 'retention.ms': '604800000', 'min.insync.replicas': '1', 'segment.ms': '604800000'
@@ -70,7 +121,9 @@ export class DemoKafkaService {
   private totalProcesados = 0;
   private eventosReportes = 0;
   private eventosMant = 0;
+  /** Mensajes de DLT rechazados por el grupo metricas-tiempo-real (MetricasGlobalesResponse.eventosDlt). */
   private eventosDlt = 0;
+  private readonly dltPorGrupo: Record<string, number> = {};
   private readonly porTipo: Record<string, number> = {};
   private ultimoEvento: UltimoEvento | null = null;
   private readonly ultimosDlt: MensajeDlt[] = [];
@@ -79,7 +132,7 @@ export class DemoKafkaService {
 
   private simulador: EstadoSimulador = {
     activo: false, eventosPorSegundo: 0, duracionSegundos: 0, eventosEnviados: 0, iniciadoEn: null, finalizaEn: null,
-    erroresDeEnvio: 0, maxEventosPorSegundo: 1000
+    erroresDeEnvio: 0, maxEventosPorSegundo: MAX_EVENTOS_POR_SEGUNDO
   };
 
   private readonly areas = new Map<number, AreaDemo>();
@@ -99,23 +152,19 @@ export class DemoKafkaService {
         sumaResolucion: 0, resueltos: 0
       });
     }
-    const delete7d = { 'cleanup.policy': 'delete', 'retention.ms': '604800000', 'min.insync.replicas': '2' };
-    this.agregarTopico(TOPICO_REPORTES, 6, delete7d);
-    this.agregarTopico(TOPICO_MANT, 3, { 'cleanup.policy': 'delete', 'retention.ms': '2592000000', 'min.insync.replicas': '2' });
-    this.agregarTopico(TOPICO_METRICAS, 3, {
-      'cleanup.policy': 'compact', 'min.cleanable.dirty.ratio': '0.1', 'segment.ms': '3600000', 'delete.retention.ms': '86400000'
-    });
-    this.agregarTopico(TOPICO_REPORTES + '.DLT', 6, { 'cleanup.policy': 'delete', 'retention.ms': '1209600000' });
-    this.agregarTopico(TOPICO_MANT + '.DLT', 3, { 'cleanup.policy': 'delete', 'retention.ms': '1209600000' });
+    // Los tópicos de la plataforma arrancan cumpliendo el contrato (verificación OK).
+    for (const [nombre, spec] of Object.entries(PLATAFORMA)) {
+      this.agregarTopico(nombre, spec.particiones, spec.configs, spec.replicas);
+    }
     this.topicos.set('__consumer_offsets', {
       nombre: '__consumer_offsets', particiones: 50, rf: 3, interno: true,
       fin: new Array(50).fill(0), inicio: new Array(50).fill(0), configs: { 'cleanup.policy': 'compact' }
     });
 
-    this.agregarGrupo('metricas-tiempo-real', [TOPICO_REPORTES, TOPICO_MANT], 3);
+    this.agregarGrupo(GRUPO_METRICAS, [TOPICO_REPORTES, TOPICO_MANT], 3);
     this.agregarGrupo('areas-reportes-sync', [TOPICO_REPORTES], 2);
     this.agregarGrupo('reportes-auditoria', [TOPICO_MANT], 2);
-    this.agregarGrupo('metricas-dlt', [TOPICO_REPORTES + '.DLT', TOPICO_MANT + '.DLT'], 1);
+    this.agregarGrupo('metricas-dlt', [TOPICO_REPORTES + SUFIJO_DLT, TOPICO_MANT + SUFIJO_DLT], 1);
 
     // Historial inicial para que la demo no arranque vacía.
     this.generar(120, Date.now() - 60_000);
@@ -139,7 +188,9 @@ export class DemoKafkaService {
     return {
       totalEventosProcesados: this.totalProcesados,
       eventosDuplicadosDescartados: 0,
-      eventosUltimoMinuto: this.ventana.length,
+      eventosPorMinuto: this.ventana.length,
+      eventosReportes: this.eventosReportes,
+      eventosMantenimientos: this.eventosMant,
       eventosPorTipo: { ...this.porTipo },
       reportesTotales: contar('reportesTotales'),
       reportesPorEstado: sumar('reportesPorEstado'),
@@ -148,18 +199,30 @@ export class DemoKafkaService {
       mantenimientosProgramados: contar('mantenimientosProgramados'),
       mantenimientosEnCurso: contar('mantenimientosEnCurso'),
       mantenimientosCompletados: contar('mantenimientosCompletados'),
-      tiempoPromedioResolucionSegundos: resueltos ? Math.round(suma / resueltos) : null,
-      mensajesEnDlt: this.eventosDlt,
+      tiempoPromedioResolucionSegundos: resueltos ? suma / resueltos : null,
+      eventosDlt: this.eventosDlt,
+      eventosDltPorGrupo: { ...this.dltPorGrupo },
       ultimosMensajesDlt: this.ultimosDlt.map(m => ({ ...m })),
       ultimoEvento: this.ultimoEvento ? { ...this.ultimoEvento } : null,
-      generadoEn: new Date().toISOString()
+      areas: areas.filter(a => a.eventosProcesados > 0).map(a => this.snapshotDe(a)),
+      actualizadoEn: new Date().toISOString()
+    };
+  }
+
+  /** MetricasAreaSnapshot: sin mantenimientosProgramados ni eventosProcesados (como el tópico compactado). */
+  private snapshotDe(a: MetricasArea): MetricasAreaSnapshot {
+    return {
+      areaVerdeId: a.areaVerdeId, areaNombre: a.areaNombre, reportesTotales: a.reportesTotales,
+      reportesPorEstado: { ...a.reportesPorEstado }, reportesPorCategoria: { ...a.reportesPorCategoria },
+      mantenimientosEnCurso: a.mantenimientosEnCurso, mantenimientosCompletados: a.mantenimientosCompletados,
+      tiempoPromedioResolucionSegundos: a.tiempoPromedioResolucionSegundos, actualizadoEn: a.actualizadoEn
     };
   }
 
   /** Misma forma que GET /api/metricas/areas (MetricasAreaResponse[]). */
   areasMetricas(): MetricasArea[] {
     this.avanzar();
-    return [...this.areas.values()].map(a => ({
+    return [...this.areas.values()].filter(a => a.snapshot.eventosProcesados > 0).map(a => ({
       ...a.snapshot,
       reportesPorEstado: { ...a.snapshot.reportesPorEstado },
       reportesPorCategoria: { ...a.snapshot.reportesPorCategoria }
@@ -171,8 +234,18 @@ export class DemoKafkaService {
     return { ...this.simulador };
   }
 
+  /** Mismas validaciones que SimuladorEventosService.iniciar (400 fuera de rango, 409 si ya corre). */
   iniciarSimulador(eventosPorSegundo: number, duracionSegundos: number): EstadoSimulador {
     this.avanzar();
+    if (eventosPorSegundo < 1 || eventosPorSegundo > MAX_EVENTOS_POR_SEGUNDO) {
+      throw new ErrorDemo(400, `eventosPorSegundo: debe estar entre 1 y ${MAX_EVENTOS_POR_SEGUNDO}`);
+    }
+    if (duracionSegundos < 1 || duracionSegundos > MAX_DURACION_SEGUNDOS) {
+      throw new ErrorDemo(400, `duracionSegundos: debe estar entre 1 y ${MAX_DURACION_SEGUNDOS}`);
+    }
+    if (this.simulador.activo) {
+      throw new ErrorDemo(409, 'El simulador ya está corriendo; deténgalo antes de iniciar otra corrida');
+    }
     const ahora = Date.now();
     this.simulador = {
       ...this.simulador, activo: true, eventosPorSegundo, duracionSegundos, eventosEnviados: 0, erroresDeEnvio: 0,
@@ -187,32 +260,51 @@ export class DemoKafkaService {
     return { ...this.simulador };
   }
 
-  enviarInvalido(): ResultadoMensajeInvalido {
+  /**
+   * Como SimuladorEventosService.publicarInvalido: el mensaje va a areasverdes.reportes.eventos (key = área 1)
+   * y CADA grupo que lee ese tópico (metricas-tiempo-real y areas-reportes-sync) lo rechaza y deja su copia en la DLT.
+   */
+  enviarInvalido(tipo: TipoMensajeInvalido = 'json'): ResultadoMensajeInvalido {
     this.avanzar();
-    const t = this.topicos.get(TOPICO_REPORTES)!;
-    const dlt = this.topicos.get(TOPICO_REPORTES + '.DLT')!;
-    const particion = Math.floor(Math.random() * t.particiones);
+    if (tipo !== 'json' && tipo !== 'validacion') {
+      throw new ErrorDemo(400, `tipo: valor no permitido '${tipo}' (valores válidos: json, validacion)`);
+    }
+    const t = this.topicos.get(TOPICO_REPORTES);
+    const dlt = this.topicos.get(TOPICO_REPORTES + SUFIJO_DLT);
+    if (!t || !dlt) throw new ErrorDemo(503, `El tópico '${TOPICO_REPORTES}' no existe en el clúster demo`);
+    const key = String(AREAS[0].id);
+    const particion = AREAS[0].id % t.particiones;
     const offset = t.fin[particion]++;
-    dlt.fin[particion]++;
-    this.eventosDlt++;
-    // El consumidor lo leyó (y confirmó) aunque terminó en la DLT.
-    const g = this.grupos.get('metricas-tiempo-real')!;
-    g.confirmados[TOPICO_REPORTES][particion] = t.fin[particion];
-    const contenido = '{esto no es JSON';
-    // El grupo metricas-dlt lo lee de la DLT y queda en "últimos mensajes DLT".
-    this.ultimosDlt.unshift({
-      topicoDlt: dlt.nombre, topicoOriginal: TOPICO_REPORTES, particionOriginal: particion, offsetOriginal: offset,
-      key: null, excepcion: 'org.springframework.kafka.support.serializer.DeserializationException',
-      causa: 'failed to deserialize', valor: contenido, recibidoEn: new Date().toISOString()
-    });
+    const contenido = tipo === 'json'
+      ? '{"eventId": "roto", "tipo": REPORTE_CREADO, esto no es JSON'
+      : '{eventId=, tipo=REPORTE_INVENTADO, origen=simulador, areaVerdeId=1}';
+    const excepcion = tipo === 'json'
+      ? 'org.springframework.kafka.support.serializer.DeserializationException'
+      : 'com.areasverdes.metricas.exception.EventoInvalidoException';
+    const causa = tipo === 'json' ? 'failed to deserialize' : 'eventId: no debe estar vacío, tipo: debe ser REPORTE_CREADO o REPORTE_ESTADO_CAMBIADO';
+    const grupos = [...this.grupos.values()].filter(g => g.confirmados[TOPICO_REPORTES] && g.miembros > 0);
+    for (const g of grupos) {
+      // El grupo lo leyó (y confirmó) aunque terminó en la DLT: una copia por grupo.
+      g.confirmados[TOPICO_REPORTES][particion] = t.fin[particion];
+      dlt.fin[particion % dlt.particiones]++;
+      this.dltPorGrupo[g.groupId] = (this.dltPorGrupo[g.groupId] ?? 0) + 1;
+      if (g.groupId === GRUPO_METRICAS) this.eventosDlt++;
+      this.ultimosDlt.unshift({
+        topicoDlt: dlt.nombre, topicoOriginal: TOPICO_REPORTES, particionOriginal: particion, offsetOriginal: offset,
+        grupoOriginal: g.groupId, key, excepcion, causa, valor: contenido, recibidoEn: new Date().toISOString()
+      });
+    }
     this.ultimosDlt.splice(20);
-    return { tipo: 'json', topico: TOPICO_REPORTES, key: null, contenido, topicoDltEsperado: dlt.nombre };
+    const mensaje = tipo === 'json'
+      ? `Mensaje con JSON mal formado publicado: falla la deserialización y va directo a ${dlt.nombre}`
+      : `Evento sin campos obligatorios publicado: falla la validación y va directo a ${dlt.nombre}`;
+    return { tipo, topico: TOPICO_REPORTES, key, contenido, topicoDltEsperado: dlt.nombre, mensaje };
   }
 
   /* ================= ms-kafka-admin ================= */
 
   cluster(): ClusterInfo {
-    const brokers = [1, 2, 3].map(id => ({ id, host: 'kafka-' + id, port: 29092, rack: null }));
+    const brokers = Array.from({ length: BROKERS }, (_, i) => ({ id: i + 1, host: 'kafka-' + (i + 1), port: 29092, rack: null }));
     return { clusterId: 'demo-areasverdes-cluster', controller: { ...brokers[0] }, cantidadBrokers: brokers.length, brokers };
   }
 
@@ -255,7 +347,11 @@ export class DemoKafkaService {
   }
 
   crearTopico(req: CrearTopicoRequest): TopicoCreado {
-    if (this.topicos.has(req.nombre)) throw new Error('El tópico ya existe');
+    this.rechazarSiInterno(req.nombre, 'crear');
+    if (req.factorReplicacion > BROKERS) {
+      throw new ErrorDemo(400, `factorReplicacion: ${req.factorReplicacion} supera la cantidad de brokers del clúster (${BROKERS})`);
+    }
+    if (this.topicos.has(req.nombre)) throw new ErrorDemo(409, `El tópico '${req.nombre}' ya existe`);
     const configs = { ...(req.configs ?? {}) };
     this.agregarTopico(req.nombre, req.particiones, configs, req.factorReplicacion);
     return { nombre: req.nombre, particiones: req.particiones, factorReplicacion: req.factorReplicacion, configs };
@@ -265,7 +361,11 @@ export class DemoKafkaService {
   actualizarConfigs(nombre: string, cambios: ActualizarConfigsRequest): ConfigsActualizadas | null {
     const t = this.topicos.get(nombre);
     if (!t) return null;
-    if (t.interno) throw new Error(`'${nombre}' es un tópico interno de Kafka: no se puede modificar su configuración`);
+    this.rechazarSiInterno(nombre, 'modificar la configuración de');
+    if (Object.keys(cambios).length === 0) {
+      throw new ErrorDemo(400, 'Debe indicar al menos una configuración (clave → valor, o null para restablecer)');
+    }
+    if (PROTEGIDOS.has(nombre)) this.protegerContrato(nombre, cambios);
     const aplicadas: Record<string, string> = {};
     const restablecidas: string[] = [];
     for (const [clave, valor] of Object.entries(cambios)) {
@@ -275,23 +375,76 @@ export class DemoKafkaService {
     return { topico: nombre, aplicadas, restablecidas };
   }
 
+  /** Como KafkaAdminService.ampliarParticiones: protege la plataforma y amplía también la DLT hermana. */
   aumentarParticiones(nombre: string, total: number): ParticionesActualizadas | null {
+    this.rechazarSiInterno(nombre, 'cambiar las particiones de');
+    const nombreDlt = nombre + SUFIJO_DLT;
+    if (PROTEGIDOS.has(nombre) || PROTEGIDOS.has(nombreDlt)) {
+      throw new ErrorDemo(409, `'${nombre}' es parte de la plataforma de streaming (kafka-admin.protegidos): no se pueden ` +
+        'cambiar sus particiones por esta API. La key (areaVerdeId) fija la partición y el orden por área, y su DLT debe ' +
+        'conservar las mismas particiones que el origen; el cambio se hace en el contrato de tópicos y se despliega en todos los servicios');
+    }
     const t = this.topicos.get(nombre);
     if (!t) return null;
-    if (total <= t.particiones) throw new Error('Solo se pueden aumentar las particiones');
     const anteriores = t.particiones;
+    if (total <= anteriores) {
+      throw new ErrorDemo(400, `total: debe ser mayor que las particiones actuales (${anteriores}); Kafka no permite reducir particiones`);
+    }
+    this.ampliar(t, total);
+    let dltAmpliada: string | null = null;
+    const dlt = nombre.endsWith(SUFIJO_DLT) ? undefined : this.topicos.get(nombreDlt);
+    if (dlt && dlt.particiones < total) {
+      this.ampliar(dlt, total);
+      dltAmpliada = dlt.nombre;
+    }
+    return { nombre, particionesAnteriores: anteriores, particionesActuales: total, dltAmpliada };
+  }
+
+  private ampliar(t: TopicoDemo, total: number): void {
     for (let i = t.particiones; i < total; i++) { t.fin.push(0); t.inicio.push(0); }
     t.particiones = total;
     for (const g of this.grupos.values()) {
-      const c = g.confirmados[nombre];
+      const c = g.confirmados[t.nombre];
       if (c) while (c.length < total) c.push(0);
     }
-    return { nombre, particionesAnteriores: anteriores, particionesActuales: total };
+  }
+
+  /** GET /topics/plataforma/verificacion: mismas comprobaciones que KafkaAdminService.verificarPlataforma. */
+  verificarPlataforma(): VerificacionPlataforma {
+    const topicos = Object.entries(PLATAFORMA).map(([nombre, spec]) => {
+      const t = this.topicos.get(nombre);
+      if (!t) {
+        return { nombre, existe: false, cumple: false, diferencias: [{ propiedad: 'existe', esperado: 'sí', actual: 'no' }] };
+      }
+      const diferencias: DiferenciaContrato[] = [];
+      if (spec.particiones !== t.particiones) {
+        diferencias.push({ propiedad: 'particiones', esperado: String(spec.particiones), actual: String(t.particiones) });
+      }
+      if (spec.replicas !== t.rf) {
+        diferencias.push({ propiedad: 'factorReplicacion', esperado: String(spec.replicas), actual: String(t.rf) });
+      }
+      for (const [clave, esperado] of Object.entries(spec.configs)) {
+        const actual = t.configs[clave] ?? CONFIGS_POR_DEFECTO[clave] ?? null;
+        if (actual !== esperado) diferencias.push({ propiedad: clave, esperado, actual });
+      }
+      if (nombre.endsWith(SUFIJO_DLT)) {
+        const origen = this.topicos.get(nombre.slice(0, -SUFIJO_DLT.length));
+        if (origen && origen.particiones !== t.particiones) {
+          diferencias.push({
+            propiedad: `particiones (iguales al origen '${origen.nombre}')`,
+            esperado: String(origen.particiones), actual: String(t.particiones)
+          });
+        }
+      }
+      return { nombre, existe: true, cumple: diferencias.length === 0, diferencias };
+    });
+    return { cumple: topicos.every(t => t.cumple), topicos };
   }
 
   eliminarTopico(nombre: string): boolean {
-    if (PROTEGIDOS.has(nombre) || nombre.startsWith('__')) {
-      throw new Error(`'${nombre}' es parte de la plataforma de streaming (kafka-admin.protegidos): no se puede eliminar`);
+    this.rechazarSiInterno(nombre, 'eliminar');
+    if (PROTEGIDOS.has(nombre)) {
+      throw new ErrorDemo(409, `'${nombre}' es parte de la plataforma de streaming (kafka-admin.protegidos): no se puede eliminar`);
     }
     for (const g of this.grupos.values()) delete g.confirmados[nombre];
     return this.topicos.delete(nombre);
@@ -329,20 +482,45 @@ export class DemoKafkaService {
     };
   }
 
-  resetOffsets(groupId: string, topico: string, estrategia: EstrategiaReset, valor?: string | null): ResultadoResetOffsets | null {
-    const g = this.grupos.get(groupId);
+  /**
+   * Como KafkaAdminService.resetearOffsets: exige el grupo vacío (409) y un groupId existente (404) salvo
+   * crearSiNoExiste = true, que crea el grupo al comprometer los offsets.
+   */
+  resetOffsets(groupId: string, req: ResetOffsetsRequest): ResultadoResetOffsets | null {
+    const { topico, estrategia, valor } = req;
+    this.rechazarSiInterno(topico, 'reposicionar offsets en');
+    let g = this.grupos.get(groupId);
+    if (!g) {
+      if (req.crearSiNoExiste !== true) {
+        throw new ErrorDemo(404, `El consumer group '${groupId}' no existe (para posicionar un grupo nuevo envíe "crearSiNoExiste": true)`);
+      }
+      g = { groupId, topicos: [], miembros: 0, confirmados: {} };
+      this.grupos.set(groupId, g);
+    }
+    this.exigirGrupoVacio(g, 'reposicionar sus offsets');
     const t = this.topicos.get(topico);
-    if (!g || !t) return null;
+    if (!t) throw new ErrorDemo(404, `El tópico '${topico}' no existe`);
+    let numero = 0;
+    if (estrategia === 'OFFSET' || estrategia === 'TIMESTAMP') {
+      if (valor === null || valor === undefined || String(valor).trim() === '') {
+        throw new ErrorDemo(400, estrategia === 'OFFSET'
+          ? 'valor: es obligatorio con la estrategia OFFSET (número >= 0)'
+          : 'valor: es obligatorio con la estrategia TIMESTAMP (epoch en milisegundos o fecha ISO-8601)');
+      }
+      numero = /^\d+$/.test(String(valor)) ? Number(valor) : Date.parse(String(valor));
+      if (Number.isNaN(numero) || numero < 0) throw new ErrorDemo(400, `valor: '${valor}' no es válido para ${estrategia}`);
+    }
     const anteriores = g.confirmados[topico] ?? [];
     const nuevos = t.fin.map((fin, i) => {
       switch (estrategia) {
         case 'EARLIEST': return t.inicio[i];
         case 'LATEST': return fin;
-        case 'OFFSET': return Math.min(fin, Math.max(t.inicio[i], Number(valor ?? 0)));
+        case 'OFFSET': return Math.min(fin, Math.max(t.inicio[i], numero));
         default: return Math.max(t.inicio[i], fin - Math.floor(fin / 2));
       }
     });
     g.confirmados[topico] = nuevos;
+    if (!g.topicos.includes(topico)) g.topicos.push(topico);
     return {
       groupId, topico, estrategia,
       particiones: nuevos.map((offsetNuevo, particion) => ({ particion, offsetAnterior: anteriores[particion] ?? null, offsetNuevo }))
@@ -350,7 +528,46 @@ export class DemoKafkaService {
   }
 
   eliminarGrupo(groupId: string): boolean {
+    const g = this.grupos.get(groupId);
+    if (!g) return false;
+    this.exigirGrupoVacio(g, 'eliminarlo');
     return this.grupos.delete(groupId);
+  }
+
+  /** Detiene (demo) los consumidores de un grupo para poder resetear/eliminar sus offsets. */
+  detenerConsumidores(groupId: string): void {
+    const g = this.grupos.get(groupId);
+    if (g) g.miembros = 0;
+  }
+
+  /* ================= reglas (mismos mensajes que ms-kafka-admin) ================= */
+
+  private rechazarSiInterno(nombre: string, accion: string): void {
+    if (nombre.startsWith('__') || this.topicos.get(nombre)?.interno) {
+      throw new ErrorDemo(409, `'${nombre}' es un tópico interno de Kafka: no se puede ${accion} por esta API`);
+    }
+  }
+
+  private protegerContrato(nombre: string, cambios: ActualizarConfigsRequest): void {
+    if ('cleanup.policy' in cambios) {
+      throw new ErrorDemo(409, `'${nombre}' es parte de la plataforma de streaming: su cleanup.policy la fija el contrato ` +
+        '(delete en eventos y DLT, compact en el snapshot por área) y no se puede cambiar por esta API');
+    }
+    const minimo = Number(PLATAFORMA[nombre]?.configs['min.insync.replicas'] ?? 0);
+    if (minimo && 'min.insync.replicas' in cambios) {
+      const nuevo = cambios['min.insync.replicas'];
+      if (nuevo === null || Number(nuevo) < minimo) {
+        throw new ErrorDemo(409, `'${nombre}' es parte de la plataforma de streaming: min.insync.replicas no puede quedar ` +
+          `por debajo de ${minimo} (contrato) ` + (nuevo === null ? 'ni volver al valor por defecto del broker' : `(se pidió ${nuevo})`));
+      }
+    }
+  }
+
+  private exigirGrupoVacio(g: GrupoDemo, accion: string): void {
+    if (g.miembros > 0) {
+      throw new ErrorDemo(409, `El consumer group '${g.groupId}' está STABLE con ${g.miembros} miembro(s) activo(s): ` +
+        `detenga sus consumidores antes de ${accion}`);
+    }
   }
 
   /* ================= simulación ================= */

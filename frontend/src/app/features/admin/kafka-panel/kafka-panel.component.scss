@@ -50,3 +50,6 @@ tr.sel td { background: var(--green-100); }
 
 @media (max-width: 1360px) { .kafka > .columnas { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .columnas { grid-template-columns: 1fr; } }
+
+.verificacion .diferencia { font-size: .85rem; line-height: 1.5; }
+.verificacion .diferencia + .diferencia { margin-top: .15rem; }

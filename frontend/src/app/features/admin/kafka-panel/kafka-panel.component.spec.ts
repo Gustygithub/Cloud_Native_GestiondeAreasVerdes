@@ -51,6 +51,18 @@ describe('KafkaPanelComponent', () => {
     http.expectOne(`${BASE}/consumer-groups`).flush([
       { groupId: 'metricas-tiempo-real', estado: 'STABLE', miembros: 3, lagTotal: 4 }
     ]);
+    // VerificacionPlataformaResponse
+    http.expectOne(`${BASE}/topics/plataforma/verificacion`).flush({
+      cumple: false,
+      topicos: [
+        { nombre: 'areasverdes.reportes.eventos', existe: true, cumple: true, diferencias: [] },
+        {
+          nombre: 'areasverdes.reportes.eventos.DLT', existe: true, cumple: false,
+          diferencias: [{ propiedad: "particiones (iguales al origen 'areasverdes.reportes.eventos')", esperado: '6', actual: '3' }]
+        },
+        { nombre: 'areasverdes.metricas.area', existe: false, cumple: false, diferencias: [{ propiedad: 'existe', esperado: 'sí', actual: 'no' }] }
+      ]
+    });
     fixture.detectChanges();
   };
 
@@ -67,6 +79,36 @@ describe('KafkaPanelComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('metricas-tiempo-real');
     expect(component.controladorId).toBe(2);
     expect(fixture.nativeElement.querySelector('.broker.controlador')?.textContent).toContain('Broker 2');
+  });
+
+  it('muestra la verificación del contrato con OK y diferencias', () => {
+    cargarInicial();
+    const card: HTMLElement = fixture.nativeElement.querySelector('.verificacion');
+    const texto = card.textContent ?? '';
+    expect(component.topicosFueraDeContrato).toBe(2);
+    expect(texto).toContain('2 con diferencias');
+    expect(texto).toContain('OK');
+    expect(texto).toContain('No existe');
+    expect(texto).toContain("particiones (iguales al origen 'areasverdes.reportes.eventos')");
+    expect(texto).toMatch(/6\s*→\s*3/);
+
+    component.verificarContrato();
+    http.expectOne(`${BASE}/topics/plataforma/verificacion`).flush(
+      { timestamp: '2026-11-07T10:00:00Z', status: 503, error: 'Service Unavailable', message: 'El clúster Kafka no respondió en 5000 ms' },
+      { status: 503, statusText: 'Service Unavailable' });
+    fixture.detectChanges();
+    expect(component.errorVerificacion).toBe('Kafka no disponible: El clúster Kafka no respondió en 5000 ms');
+  });
+
+  it('muestra legible el 409 de tópico protegido que responde el backend', () => {
+    cargarInicial();
+    component.topico = detalle('libre', false);
+    spyOn(window, 'confirm').and.returnValue(true);
+    component.eliminarTopico();
+    http.expectOne(r => r.method === 'DELETE' && r.url === `${BASE}/topics/libre`).flush(
+      { timestamp: '2026-11-07T10:00:00Z', status: 409, error: 'Conflict', message: "'libre' es parte de la plataforma de streaming (kafka-admin.protegidos): no se puede eliminar" },
+      { status: 409, statusText: 'Conflict' });
+    expect(component.error).toBe("Operación rechazada: 'libre' es parte de la plataforma de streaming (kafka-admin.protegidos): no se puede eliminar");
   });
 
   it('muestra el detalle real del tópico y no elimina un tópico protegido', () => {
@@ -116,6 +158,21 @@ describe('KafkaPanelComponent', () => {
     expect(component.topico?.particiones).toBe(6);
   });
 
+  it('en un tópico protegido no envía cleanup.policy (el backend respondería 409) y solo manda lo que cambió', () => {
+    cargarInicial();
+    component.topico = detalle('areasverdes.reportes.eventos', true);
+    component.cleanupPolicy = 'compact';
+    component.retentionMs = '604800000';
+    component.guardarConfigs();
+    http.expectNone(`${BASE}/topics/areasverdes.reportes.eventos/configs`);
+    expect(component.info).toContain('No hay cambios');
+
+    component.retentionMs = '86400000';
+    component.guardarConfigs();
+    const req = http.expectOne(`${BASE}/topics/areasverdes.reportes.eventos/configs`);
+    expect(req.request.body).toEqual({ 'retention.ms': '86400000' });
+  });
+
   it('aumenta particiones enviando {total} y recarga el detalle', () => {
     cargarInicial();
     component.topico = detalle('t', false);
@@ -124,8 +181,9 @@ describe('KafkaPanelComponent', () => {
     component.aumentarParticiones();
     const req = http.expectOne(`${BASE}/topics/t/particiones`);
     expect(req.request.body).toEqual({ total: 8 });
-    req.flush({ nombre: 't', particionesAnteriores: 6, particionesActuales: 8 });
+    req.flush({ nombre: 't', particionesAnteriores: 6, particionesActuales: 8, dltAmpliada: 't.DLT' });
     expect(component.info).toContain('6 a 8');
+    expect(component.info).toContain('t.DLT');
     http.expectOne(`${BASE}/topics/t`).flush(detalle('t', false));
     http.expectOne(r => r.url === `${BASE}/topics`).flush([]);
   });
@@ -148,7 +206,7 @@ describe('KafkaPanelComponent', () => {
     component.resetValor = 3;
     component.resetearOffsets();
     const req = http.expectOne(`${BASE}/consumer-groups/metricas-tiempo-real/reset-offsets`);
-    expect(req.request.body).toEqual({ topico: 'areasverdes.reportes.eventos', estrategia: 'OFFSET', valor: '3' });
+    expect(req.request.body).toEqual({ topico: 'areasverdes.reportes.eventos', estrategia: 'OFFSET', valor: '3', crearSiNoExiste: false });
     // ResetOffsetsResponse(groupId, topico, estrategia, particiones)
     req.flush({
       groupId: 'metricas-tiempo-real', topico: 'areasverdes.reportes.eventos', estrategia: 'OFFSET',

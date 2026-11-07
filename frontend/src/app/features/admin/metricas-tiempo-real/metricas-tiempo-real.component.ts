@@ -3,16 +3,16 @@ import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angula
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { Observable, Subject, asyncScheduler, of, timer } from 'rxjs';
-import { catchError, switchMap, throttleTime } from 'rxjs/operators';
-import { EstadoSimulador, MetricasArea, MetricasResumen, ModoConexion } from '../../../core/models/metricas.model';
+import { Observable, of, timer } from 'rxjs';
+import { catchError, switchMap } from 'rxjs/operators';
+import {
+  EstadoSimulador, MetricasAreaSnapshot, MetricasResumen, ModoConexion, TipoMensajeInvalido
+} from '../../../core/models/metricas.model';
+import { mensajeErrorBackend } from '../../../core/services/mensaje-error';
 import { MetricasService } from '../../../core/services/metricas.service';
 
 /** Puntos que conserva el sparkline de eventos/min. */
 export const PUNTOS_SPARKLINE = 60;
-
-/** Como máximo una consulta de GET /api/metricas/areas cada este intervalo, aunque el SSE emita más seguido. */
-export const INTERVALO_AREAS_MS = 2000;
 
 interface Barra { clave: string; label: string; total: number; pct: number; }
 
@@ -47,13 +47,14 @@ export class MetricasTiempoRealComponent implements OnInit {
   readonly procesando = signal(false);
   readonly mensaje = signal('');
   readonly error = signal('');
-  /** Último estado por área (GET /api/metricas/areas): el agregado global no trae la lista. */
-  readonly areasMetricas = signal<MetricasArea[]>([]);
-
-  private readonly refrescoAreas = new Subject<void>();
 
   eventosPorSegundo = 10;
   duracionSegundos = 60;
+  tipoInvalido: TipoMensajeInvalido = 'json';
+  readonly tiposInvalido: { valor: TipoMensajeInvalido; label: string }[] = [
+    { valor: 'json', label: 'JSON mal formado' },
+    { valor: 'validacion', label: 'Sin campos obligatorios' }
+  ];
 
   private ultimaMuestra = 0;
 
@@ -64,8 +65,18 @@ export class MetricasTiempoRealComponent implements OnInit {
   readonly barrasEstado = computed(() => this.barras(this.resumen()?.reportesPorEstado, ETIQUETAS_ESTADO));
   readonly barrasCategoria = computed(() => this.barras(this.resumen()?.reportesPorCategoria, ETIQUETAS_CATEGORIA));
 
-  readonly areas = computed(() =>
-    [...this.areasMetricas()].sort((a, b) => b.reportesTotales - a.reportesTotales));
+  /** Vista global por área: MetricasGlobalesResponse.areas (snapshots del tópico compactado + parte propia). */
+  readonly areas = computed<MetricasAreaSnapshot[]>(() =>
+    [...(this.resumen()?.areas ?? [])].sort((a, b) => b.reportesTotales - a.reportesTotales));
+
+  /** eventosDltPorGrupo como lista ordenada (grupo → mensajes rechazados). */
+  readonly dltPorGrupo = computed(() =>
+    Object.entries(this.resumen()?.eventosDltPorGrupo ?? {})
+      .map(([grupo, total]) => ({ grupo, total }))
+      .sort((a, b) => b.total - a.total || a.grupo.localeCompare(b.grupo)));
+
+  /** Tope de eventos/s que acepta el backend (EstadoSimuladorResponse.maxEventosPorSegundo). */
+  readonly maxEventosPorSegundo = computed(() => this.simulador()?.maxEventosPorSegundo || 500);
 
   readonly ultimosDlt = computed(() => this.resumen()?.ultimosMensajesDlt ?? []);
 
@@ -81,13 +92,6 @@ export class MetricasTiempoRealComponent implements OnInit {
   });
 
   ngOnInit(): void {
-    // Cada resumen nuevo implica que alguna área cambió: se relee el detalle por área (con throttle).
-    this.refrescoAreas.pipe(
-      throttleTime(INTERVALO_AREAS_MS, asyncScheduler, { leading: true, trailing: true }),
-      switchMap(() => this.metricas.obtenerAreas().pipe(catchError(() => of(null)))),
-      takeUntilDestroyed(this.destroyRef)
-    ).subscribe(areas => { if (areas) this.areasMetricas.set(areas); });
-
     this.metricas.stream()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(({ modo, resumen }) => {
@@ -104,11 +108,10 @@ export class MetricasTiempoRealComponent implements OnInit {
     });
   }
 
-  /** Registra un resumen nuevo, muestrea eventos/min para el sparkline y pide refrescar las áreas. */
+  /** Registra un resumen nuevo (incluye la vista por área) y muestrea eventos/min para el sparkline. */
   aplicar(resumen: MetricasResumen, ahora = Date.now()): void {
     this.resumen.set(resumen);
-    this.refrescoAreas.next();
-    const valor = resumen.eventosUltimoMinuto ?? 0;
+    const valor = resumen.eventosPorMinuto ?? 0;
     this.historial.update(h => {
       if (h.length > 0 && ahora - this.ultimaMuestra < 900) {
         return [...h.slice(0, -1), valor];
@@ -128,9 +131,9 @@ export class MetricasTiempoRealComponent implements OnInit {
   }
 
   enviarInvalido(): void {
-    this.ejecutar(this.metricas.enviarInvalido(),
-      r => `Mensaje inválido (${r.tipo}) publicado en ${r.topico}; el consumidor lo enviará a ` +
-        `${r.topicoDltEsperado ?? r.topico + '.DLT'} sin reintentar.`);
+    this.ejecutar(this.metricas.enviarInvalido(this.tipoInvalido),
+      r => r.mensaje || `Mensaje inválido (${r.tipo}) publicado en ${r.topico}; el consumidor lo enviará a ` +
+        `${r.topicoDltEsperado} sin reintentar.`);
   }
 
   formatoDuracion(segundos: number | null | undefined): string {
@@ -170,10 +173,6 @@ export class MetricasTiempoRealComponent implements OnInit {
   }
 
   private mensajeError(err: unknown): string {
-    const e = err as { status?: number; message?: string; error?: { message?: string } };
-    if (e.status === 403) return 'No tenés permiso para esta acción (403).';
-    if (e.status === 409) return e.error?.message ?? 'El simulador ya está en ejecución (409).';
-    if (e.status === 0) return 'No hay conexión con ms-metricas.';
-    return e.error?.message ?? e.message ?? 'Ocurrió un error al comunicarse con ms-metricas.';
+    return mensajeErrorBackend(err, 'ms-metricas');
   }
 }

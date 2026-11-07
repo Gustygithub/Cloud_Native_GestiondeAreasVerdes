@@ -3,17 +3,18 @@ import { HttpDownloadProgressEvent, HttpEventType, provideHttpClient } from '@an
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { MetricasService } from './metricas.service';
-import { ActualizacionMetricas, MetricasArea, MetricasResumen } from '../models/metricas.model';
+import { ActualizacionMetricas, MetricasArea, MetricasResumen, ResultadoMensajeInvalido } from '../models/metricas.model';
 
 const BASE = 'http://localhost:8084/api/metricas';
 
 /** Misma forma que MetricasGlobalesResponse (ms-metricas/.../dto). */
-const resumen = (eventosUltimoMinuto: number): MetricasResumen => ({
-  totalEventosProcesados: 10, eventosDuplicadosDescartados: 0, eventosUltimoMinuto,
+const resumen = (eventosPorMinuto: number): MetricasResumen => ({
+  totalEventosProcesados: 10, eventosDuplicadosDescartados: 0, eventosPorMinuto, eventosReportes: 3, eventosMantenimientos: 0,
   eventosPorTipo: { REPORTE_CREADO: 3 }, reportesTotales: 3,
   reportesPorEstado: { PENDIENTE: 2, RESUELTO: 1 }, reportesPorCategoria: { BASURA: 3 }, reportesPorArea: { '1': 3 },
   mantenimientosProgramados: 0, mantenimientosEnCurso: 1, mantenimientosCompletados: 0, tiempoPromedioResolucionSegundos: null,
-  mensajesEnDlt: 0, ultimosMensajesDlt: [], ultimoEvento: null, generadoEn: '2026-11-07T10:00:00Z'
+  eventosDlt: 0, eventosDltPorGrupo: {}, ultimosMensajesDlt: [], ultimoEvento: null, areas: [],
+  actualizadoEn: '2026-11-07T10:00:00Z'
 });
 
 const progreso = (partialText: string): HttpDownloadProgressEvent =>
@@ -48,7 +49,7 @@ describe('MetricasService', () => {
     req.event(progreso(segundo));
 
     const enVivo = recibidas.filter(a => a.modo === 'en-vivo');
-    expect(enVivo.map(a => a.resumen?.eventosUltimoMinuto)).toEqual([5, 8]);
+    expect(enVivo.map(a => a.resumen?.eventosPorMinuto)).toEqual([5, 8]);
     expect(recibidas[0].modo).toBe('conectando');
 
     sub.unsubscribe();
@@ -115,11 +116,20 @@ describe('MetricasService', () => {
 
     service.detenerSimulador().subscribe();
     http.expectOne(`${BASE}/simulador/detener`).flush({});
+    // MensajeInvalidoResponse(tipo, topico, key, contenido, topicoDltEsperado, mensaje); ?tipo=json|validacion
+    let mensaje = '';
+    service.enviarInvalido('validacion').subscribe(r => (mensaje = r.mensaje));
+    const invalido = http.expectOne(r => r.url === `${BASE}/simulador/invalido`);
+    expect(invalido.request.method).toBe('POST');
+    expect(invalido.request.params.get('tipo')).toBe('validacion');
+    invalido.flush({
+      tipo: 'validacion', topico: 'areasverdes.reportes.eventos', key: '1', contenido: '{eventId=}',
+      topicoDltEsperado: 'areasverdes.reportes.eventos.DLT', mensaje: 'falla la validación y va directo a la DLT'
+    } satisfies ResultadoMensajeInvalido);
+    expect(mensaje).toContain('DLT');
+
     service.enviarInvalido().subscribe();
-    http.expectOne(`${BASE}/simulador/invalido`).flush({
-      tipo: 'json', topico: 'areasverdes.reportes.eventos', key: null, contenido: '{x',
-      topicoDltEsperado: 'areasverdes.reportes.eventos.DLT'
-    });
+    expect(http.expectOne(r => r.url === `${BASE}/simulador/invalido`).request.params.get('tipo')).toBe('json');
   });
 
   it('rechaza parámetros inválidos del simulador sin llamar al backend', () => {

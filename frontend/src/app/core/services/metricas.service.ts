@@ -1,11 +1,12 @@
 import { HttpClient, HttpDownloadProgressEvent, HttpEventType, HttpHeaders } from '@angular/common/http';
 import { Injectable } from '@angular/core';
-import { Observable, Subscription, of, throwError, timer } from 'rxjs';
+import { Observable, Subscription, defer, of, throwError, timer } from 'rxjs';
 import { catchError, delay, map, switchMap } from 'rxjs/operators';
 import { environment } from '../../../environments/environment';
-import { DemoKafkaService } from '../demo/demo-kafka.service';
+import { DemoKafkaService, ErrorDemo, errorHttpDemo } from '../demo/demo-kafka.service';
 import {
-  ActualizacionMetricas, EstadoSimulador, MetricasArea, MetricasResumen, ModoConexion, ResultadoMensajeInvalido
+  ActualizacionMetricas, EstadoSimulador, MetricasArea, MetricasResumen, ModoConexion, ResultadoMensajeInvalido,
+  TipoMensajeInvalido
 } from '../models/metricas.model';
 import { MensajeSse, SseParser } from './sse-parser';
 
@@ -49,15 +50,15 @@ export class MetricasService {
 
   constructor(private http: HttpClient, private demoKafka: DemoKafkaService) {}
 
-  /** GET /api/metricas: agregado global (MetricasGlobalesResponse), sin el detalle por área. */
+  /** GET /api/metricas: agregado global (MetricasGlobalesResponse), con la vista global por área en `areas`. */
   obtenerResumen(): Observable<MetricasResumen> {
     if (this.demo) return of(this.demoKafka.resumen()).pipe(delay(120));
     return this.http.get<MetricasResumen>(this.baseUrl);
   }
 
   /**
-   * GET /api/metricas/areas: estado agregado por área verde (MetricasAreaResponse[]), el mismo
-   * que ms-metricas publica como último snapshot por key en el tópico compactado areasverdes.metricas.area.
+   * GET /api/metricas/areas: estado por área de ESTA instancia (MetricasAreaResponse[], con
+   * mantenimientosProgramados y eventosProcesados). La vista global por área viene en MetricasResumen.areas.
    */
   obtenerAreas(): Observable<MetricasArea[]> {
     if (this.demo) return of(this.demoKafka.areasMetricas()).pipe(delay(120));
@@ -179,20 +180,35 @@ export class MetricasService {
     if (!Number.isFinite(eventosPorSegundo) || eventosPorSegundo <= 0 || !Number.isFinite(duracionSegundos) || duracionSegundos <= 0) {
       return throwError(() => new Error('Los eventos por segundo y la duración deben ser mayores que 0.'));
     }
-    if (this.demo) return of(this.demoKafka.iniciarSimulador(eventosPorSegundo, duracionSegundos)).pipe(delay(120));
+    if (this.demo) return this.simular(() => this.demoKafka.iniciarSimulador(eventosPorSegundo, duracionSegundos));
     return this.http.post<EstadoSimulador>(`${this.baseUrl}/simulador/iniciar`, null, {
       params: { eventosPorSegundo, duracionSegundos }
     });
   }
 
   detenerSimulador(): Observable<EstadoSimulador> {
-    if (this.demo) return of(this.demoKafka.detenerSimulador()).pipe(delay(120));
+    if (this.demo) return this.simular(() => this.demoKafka.detenerSimulador());
     return this.http.post<EstadoSimulador>(`${this.baseUrl}/simulador/detener`, null);
   }
 
-  /** Publica un mensaje que no pasa la validación: el consumidor lo manda a la DLT sin reintentar. */
-  enviarInvalido(): Observable<ResultadoMensajeInvalido> {
-    if (this.demo) return of(this.demoKafka.enviarInvalido()).pipe(delay(120));
-    return this.http.post<ResultadoMensajeInvalido>(`${this.baseUrl}/simulador/invalido`, null);
+  /**
+   * POST /api/metricas/simulador/invalido?tipo=json|validacion: publica un mensaje que no pasa la
+   * deserialización (json) o la validación del contrato (validacion); el consumidor lo manda a la DLT sin reintentar.
+   */
+  enviarInvalido(tipo: TipoMensajeInvalido = 'json'): Observable<ResultadoMensajeInvalido> {
+    if (this.demo) return this.simular(() => this.demoKafka.enviarInvalido(tipo));
+    return this.http.post<ResultadoMensajeInvalido>(`${this.baseUrl}/simulador/invalido`, null, { params: { tipo } });
+  }
+
+  /** Operación demo con los mismos errores (status + ErrorResponse) que respondería ms-metricas. */
+  private simular<T>(fn: () => T): Observable<T> {
+    return defer(() => {
+      try {
+        return of(fn()).pipe(delay(120));
+      } catch (e) {
+        const status = e instanceof ErrorDemo ? e.status : 500;
+        return throwError(() => errorHttpDemo(status, (e as Error).message));
+      }
+    });
   }
 }

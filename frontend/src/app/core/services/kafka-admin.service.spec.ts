@@ -3,10 +3,11 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { KafkaAdminService } from './kafka-admin.service';
-import { DemoKafkaService } from '../demo/demo-kafka.service';
+import { DemoKafkaService, ErrorDemo } from '../demo/demo-kafka.service';
 import {
-  ClusterInfo, ConsumerGroupDetalle, ResultadoResetOffsets, TopicoDetalle
+  ClusterInfo, ConsumerGroupDetalle, ParticionesActualizadas, ResultadoResetOffsets, TopicoDetalle, VerificacionPlataforma
 } from '../models/kafka.model';
+import { mensajeErrorBackend } from './mensaje-error';
 
 const BASE = 'http://localhost:8085/api/kafka';
 
@@ -96,14 +97,15 @@ describe('KafkaAdminService', () => {
     const part = http.expectOne(`${BASE}/topics/t1/particiones`);
     expect(part.request.method).toBe('POST');
     expect(part.request.body).toEqual({ total: 6 });
-    part.flush({ nombre: 't1', particionesAnteriores: 3, particionesActuales: 6 });
+    part.flush({ nombre: 't1', particionesAnteriores: 3, particionesActuales: 6, dltAmpliada: 't1.DLT' } satisfies ParticionesActualizadas);
 
-    service.resetOffsets('metricas-tiempo-real', { topico: 't1', estrategia: 'OFFSET', valor: '10' }).subscribe(r => {
+    // ResetOffsetsRequest(topico, estrategia, valor, crearSiNoExiste)
+    service.resetOffsets('metricas-tiempo-real', { topico: 't1', estrategia: 'OFFSET', valor: '10', crearSiNoExiste: true }).subscribe(r => {
       expect(r.particiones.length).toBe(2);
     });
     const reset = http.expectOne(`${BASE}/consumer-groups/metricas-tiempo-real/reset-offsets`);
     expect(reset.request.method).toBe('POST');
-    expect(reset.request.body).toEqual({ topico: 't1', estrategia: 'OFFSET', valor: '10' });
+    expect(reset.request.body).toEqual({ topico: 't1', estrategia: 'OFFSET', valor: '10', crearSiNoExiste: true });
     reset.flush(RESET_OFFSETS_RESPONSE);
 
     service.detalleGrupo('metricas-tiempo-real').subscribe(g => {
@@ -115,6 +117,39 @@ describe('KafkaAdminService', () => {
 
     service.eliminarGrupo('g1').subscribe();
     expect(http.expectOne(`${BASE}/consumer-groups/g1`).request.method).toBe('DELETE');
+
+    // VerificacionPlataformaResponse(cumple, List<VerificacionTopicoResponse(nombre, existe, cumple, diferencias)>)
+    const verificacion: VerificacionPlataforma = {
+      cumple: false,
+      topicos: [{
+        nombre: 'areasverdes.reportes.eventos', existe: true, cumple: false,
+        diferencias: [{ propiedad: 'retention.ms', esperado: '604800000', actual: '86400000' }]
+      }]
+    };
+    service.verificarPlataforma().subscribe(v => expect(v.topicos[0].diferencias[0].actual).toBe('86400000'));
+    const ver = http.expectOne(`${BASE}/topics/plataforma/verificacion`);
+    expect(ver.request.method).toBe('GET');
+    ver.flush(verificacion);
+  });
+});
+
+describe('mensajeErrorBackend', () => {
+  const cuerpo = (status: number, message: string) => ({
+    status, error: { timestamp: '2026-11-07T10:00:00Z', status, error: 'x', message }
+  });
+
+  it('muestra el message del ErrorResponse con una etiqueta según el status', () => {
+    expect(mensajeErrorBackend(cuerpo(409, "'areasverdes.reportes.eventos' es parte de la plataforma: no se puede eliminar"), 'ms-kafka-admin'))
+      .toBe("Operación rechazada: 'areasverdes.reportes.eventos' es parte de la plataforma: no se puede eliminar");
+    expect(mensajeErrorBackend(cuerpo(400, 'total: debe ser al menos 1, nombre: solo admite letras'), 'ms-kafka-admin'))
+      .toBe('Datos inválidos: total: debe ser al menos 1, nombre: solo admite letras.');
+    expect(mensajeErrorBackend(cuerpo(503, 'El clúster Kafka no respondió en 5000 ms'), 'ms-kafka-admin'))
+      .toBe('Kafka no disponible: El clúster Kafka no respondió en 5000 ms');
+    expect(mensajeErrorBackend({ status: 503, error: null }, 'ms-kafka-admin')).toContain('503');
+    expect(mensajeErrorBackend({ status: 0 }, 'ms-kafka-admin')).toContain('No hay conexión con ms-kafka-admin');
+    expect(mensajeErrorBackend({ status: 409, error: JSON.stringify({ message: 'grupo activo' }) }, 'x'))
+      .toBe('Operación rechazada: grupo activo');
+    expect(mensajeErrorBackend(new Error('local'), 'x')).toBe('local');
   });
 });
 
@@ -135,11 +170,32 @@ describe('DemoKafkaService', () => {
       expect(demo.detalleTopico('areasverdes.mantenimientos.eventos.DLT')!.particiones).toBe(3);
       expect(demo.detalleTopico('areasverdes.metricas.area')!.configs.find(c => c.nombre === 'cleanup.policy')?.valor)
         .toBe('compact');
-      expect(demo.aumentarParticiones('areasverdes.metricas.area', 4))
-        .toEqual({ nombre: 'areasverdes.metricas.area', particionesAnteriores: 3, particionesActuales: 4 });
+      // Recién creado, el clúster demo cumple el contrato.
+      expect(demo.verificarPlataforma().cumple).toBeTrue();
+      // Plataforma: particiones y cleanup.policy los fija el contrato (409, como ms-kafka-admin).
+      expect(() => demo.aumentarParticiones('areasverdes.metricas.area', 4)).toThrowMatching(e => (e as ErrorDemo).status === 409);
+      expect(() => demo.actualizarConfigs('areasverdes.metricas.area', { 'cleanup.policy': 'delete' }))
+        .toThrowMatching(e => (e as ErrorDemo).status === 409);
       expect(demo.actualizarConfigs('areasverdes.metricas.area', { 'segment.ms': null }))
         .toEqual({ topico: 'areasverdes.metricas.area', aplicadas: {}, restablecidas: ['segment.ms'] });
-      expect(() => demo.eliminarTopico('areasverdes.reportes.eventos')).toThrow();
+      const verificacion = demo.verificarPlataforma();
+      expect(verificacion.cumple).toBeFalse();
+      expect(verificacion.topicos.find(t => t.nombre === 'areasverdes.metricas.area')?.diferencias)
+        .toEqual([{ propiedad: 'segment.ms', esperado: '3600000', actual: '604800000' }]);
+      expect(() => demo.eliminarTopico('areasverdes.reportes.eventos')).toThrowMatching(e => (e as ErrorDemo).status === 409);
+      // Tópico libre con DLT hermana: se amplía también la DLT (dltAmpliada).
+      demo.crearTopico({ nombre: 'libre', particiones: 2, factorReplicacion: 1 });
+      demo.crearTopico({ nombre: 'libre.DLT', particiones: 2, factorReplicacion: 1 });
+      expect(demo.aumentarParticiones('libre', 4))
+        .toEqual({ nombre: 'libre', particionesAnteriores: 2, particionesActuales: 4, dltAmpliada: 'libre.DLT' });
+      expect(() => demo.aumentarParticiones('libre', 4)).toThrowMatching(e => (e as ErrorDemo).status === 400);
+      expect(() => demo.crearTopico({ nombre: 'x', particiones: 1, factorReplicacion: 9 })).toThrowMatching(e => (e as ErrorDemo).status === 400);
+      // Reset: grupo activo → 409; grupo inexistente → 404 salvo crearSiNoExiste.
+      expect(() => demo.resetOffsets('metricas-tiempo-real', { topico: 'libre', estrategia: 'EARLIEST' }))
+        .toThrowMatching(e => (e as ErrorDemo).status === 409);
+      expect(() => demo.resetOffsets('nuevo', { topico: 'libre', estrategia: 'EARLIEST' }))
+        .toThrowMatching(e => (e as ErrorDemo).status === 404);
+      expect(demo.resetOffsets('nuevo', { topico: 'libre', estrategia: 'LATEST', crearSiNoExiste: true })?.particiones.length).toBe(4);
 
       const grupo = demo.detalleGrupo('metricas-tiempo-real')!;
       const asignadas = grupo.miembros.flatMap(m => m.asignaciones).length;
@@ -150,15 +206,25 @@ describe('DemoKafkaService', () => {
       jasmine.clock().tick(5000);
       const r = demo.resumen();
       expect(r.totalEventosProcesados).toBeGreaterThan(antes);
-      expect(r.eventosUltimoMinuto).toBeGreaterThan(0);
-      expect(demo.areasMetricas().length).toBe(4);
+      expect(r.eventosPorMinuto).toBeGreaterThan(0);
+      expect(r.eventosReportes + r.eventosMantenimientos).toBe(r.totalEventosProcesados);
+      expect(r.areas.length).toBeGreaterThan(0);
+      expect('mantenimientosProgramados' in r.areas[0]).toBeFalse();
+      expect(demo.areasMetricas().length).toBeGreaterThan(0);
 
-      demo.enviarInvalido();
-      expect(demo.resumen().mensajesEnDlt).toBe(1);
-      expect(demo.resumen().ultimosMensajesDlt[0].topicoDlt).toBe('areasverdes.reportes.eventos.DLT');
+      const invalido = demo.enviarInvalido('validacion');
+      expect(invalido.mensaje).toContain('areasverdes.reportes.eventos.DLT');
+      const conDlt = demo.resumen();
+      // Una copia por grupo que lee el tópico; eventosDlt solo cuenta la del grupo metricas-tiempo-real.
+      expect(conDlt.eventosDlt).toBe(1);
+      expect(conDlt.eventosDltPorGrupo).toEqual({ 'metricas-tiempo-real': 1, 'areas-reportes-sync': 1 });
+      expect(conDlt.ultimosMensajesDlt.map(m => m.grupoOriginal).sort()).toEqual(['areas-reportes-sync', 'metricas-tiempo-real']);
+      expect(conDlt.ultimosMensajesDlt[0].topicoDlt).toBe('areasverdes.reportes.eventos.DLT');
 
+      expect(() => demo.iniciarSimulador(501, 2)).toThrowMatching(e => (e as ErrorDemo).status === 400);
       demo.iniciarSimulador(50, 2);
       expect(demo.estadoSimulador().activo).toBeTrue();
+      expect(() => demo.iniciarSimulador(50, 2)).toThrowMatching(e => (e as ErrorDemo).status === 409);
       jasmine.clock().tick(3000);
       demo.resumen();
       expect(demo.estadoSimulador().activo).toBeFalse();

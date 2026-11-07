@@ -38,6 +38,47 @@
     }
   </div>
 
+  <!-- ===== Verificación del contrato ===== -->
+  <div class="card verificacion">
+    <div class="cabecera">
+      <h2 class="card-title">📋 Verificación del contrato
+        @if (verificacion && !errorVerificacion) {
+          <span class="badge" [ngClass]="verificacion.cumple ? 'badge-resuelto' : 'badge-error'">
+            {{ verificacion.cumple ? 'OK' : topicosFueraDeContrato + ' con diferencias' }}</span>
+        }
+      </h2>
+      <button class="btn btn-ghost btn-sm" (click)="verificarContrato()" [disabled]="verificando">{{ verificando ? 'Verificando…' : 'Verificar' }}</button>
+    </div>
+    <p class="muted">Compara los tópicos de la plataforma (kafka-admin.plataforma) con el clúster: existencia, particiones,
+      factor de replicación, configs y que cada DLT tenga las particiones de su origen.</p>
+    @if (errorVerificacion) {
+      <div class="alert" role="alert">⚠️ {{ errorVerificacion }}</div>
+    } @else if (verificacion) {
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Tópico</th><th>Estado</th><th>Diferencias (propiedad: esperado → actual)</th></tr></thead>
+          <tbody>
+            @for (t of verificacion.topicos; track t.nombre) {
+              <tr [class.fila-alerta]="!t.cumple">
+                <td><code>{{ t.nombre }}</code></td>
+                <td><span class="badge" [ngClass]="t.cumple ? 'badge-resuelto' : 'badge-error'">{{ t.cumple ? 'OK' : (t.existe ? 'Difiere' : 'No existe') }}</span></td>
+                <td>
+                  @for (d of t.diferencias; track d.propiedad) {
+                    <div class="diferencia"><code>{{ d.propiedad }}</code>: {{ d.esperado ?? '(sin valor)' }} → <strong>{{ d.actual ?? '(sin valor)' }}</strong></div>
+                  } @empty { <span class="muted">—</span> }
+                </td>
+              </tr>
+            } @empty {
+              <tr><td class="empty" colspan="3">No hay tópicos de plataforma configurados.</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else {
+      <p class="loading">Cargando…</p>
+    }
+  </div>
+
   <div class="columnas">
     <!-- ===== Tópicos ===== -->
     <div class="card">
@@ -144,13 +185,15 @@
             <h3>Editar</h3>
             <label class="field"><span>retention.ms</span><input name="retention" [(ngModel)]="retentionMs" /></label>
             <label class="field"><span>cleanup.policy</span>
-              <select name="cleanup" [(ngModel)]="cleanupPolicy">@for (p of politicas; track p) { <option [value]="p">{{ p }}</option> }</select>
+              <select name="cleanup" [(ngModel)]="cleanupPolicy" [disabled]="topico.protegido"
+                [title]="topico.protegido ? 'La fija el contrato de la plataforma' : ''">@for (p of politicas; track p) { <option [value]="p">{{ p }}</option> }</select>
             </label>
             <button type="submit" class="btn btn-primary btn-sm" [disabled]="procesando || topico.interno">Guardar configuración</button>
           </form>
           <form class="fila" (ngSubmit)="aumentarParticiones()">
             <label class="field"><span>Particiones</span><input type="number" name="np" [min]="topico.particiones + 1" [(ngModel)]="nuevasParticiones" /></label>
-            <button type="submit" class="btn btn-ghost btn-sm" [disabled]="procesando || topico.interno">Aumentar</button>
+            <button type="submit" class="btn btn-ghost btn-sm" [disabled]="procesando || topico.interno || topico.protegido"
+              [title]="topico.protegido ? 'Las particiones de la plataforma las fija el contrato de tópicos' : ''">Aumentar</button>
           </form>
           <button class="btn btn-outline btn-sm btn-peligro" (click)="eliminarTopico()" [disabled]="procesando || topico.interno || topico.protegido"
             [title]="topico.protegido ? 'Tópico del contrato de la plataforma: no se puede eliminar' : ''">Eliminar tópico</button>
@@ -225,6 +268,8 @@
             <label class="field"><span>Fecha y hora</span><input type="datetime-local" name="rf" [(ngModel)]="resetFecha" /></label>
           }
         </div>
+        <label class="check"><input type="checkbox" name="crearGrupo" [(ngModel)]="resetCrearGrupo" />
+          Crear el grupo si no existe (crearSiNoExiste)</label>
         <div class="acciones">
           <button type="submit" class="btn btn-primary btn-sm" [disabled]="procesando || !resetTopico">Resetear offsets</button>
           <button type="button" class="btn btn-outline btn-sm btn-peligro" (click)="eliminarGrupo()" [disabled]="procesando">Eliminar grupo</button>

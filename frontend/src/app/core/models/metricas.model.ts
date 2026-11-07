@@ -11,7 +11,10 @@
 export type EstadoReporteKafka = 'PENDIENTE' | 'EN_REVISION' | 'EN_MANTENIMIENTO' | 'RESUELTO';
 export type CategoriaReporteKafka = 'BASURA' | 'PODA' | 'ILUMINACION' | 'JUEGOS_DANADOS' | 'OTRO';
 
-/** Valor publicado en areasverdes.metricas.area (key = areaVerdeId). */
+/**
+ * MetricasAreaSnapshot: valor publicado en areasverdes.metricas.area (key = areaVerdeId) y elemento de
+ * MetricasGlobalesResponse.areas. No trae mantenimientosProgramados ni eventosProcesados (sí MetricasAreaResponse).
+ */
 export interface MetricasAreaSnapshot {
   areaVerdeId: number;
   areaNombre: string | null;
@@ -47,6 +50,11 @@ export interface MensajeDlt {
   topicoOriginal: string | null;
   particionOriginal: number | null;
   offsetOriginal: number | null;
+  /**
+   * Consumer group que rechazó el mensaje (header kafka_dlt-original-consumer-group); null si no vino.
+   * Varios grupos leen el mismo tópico, así que un mensaje inválido deja una entrada por cada grupo.
+   */
+  grupoOriginal: string | null;
   key: string | null;
   excepcion: string | null;
   causa: string | null;
@@ -68,32 +76,41 @@ export interface UltimoEvento {
 
 /**
  * Agregado global: respuesta de GET /api/metricas y dato del evento SSE "metricas"
- * → MetricasGlobalesResponse. El detalle por área NO viene aquí: está en GET /api/metricas/areas.
+ * → MetricasGlobalesResponse. Incluye en `areas` la vista global por área (MetricasAreaSnapshot).
+ * Con varias instancias, los contadores de eventos son de la instancia que responde; `areas` es global.
  */
 export interface MetricasResumen {
   /** Eventos procesados (válidos) desde que arrancó el consumidor. */
   totalEventosProcesados: number;
   /** Reentregas descartadas por eventId repetido (idempotencia del consumidor). */
   eventosDuplicadosDescartados: number;
-  /** Ventana deslizante del último minuto. */
-  eventosUltimoMinuto: number;
+  /** Eventos procesados en la ventana deslizante de los últimos 60 s. */
+  eventosPorMinuto: number;
+  /** Eventos REPORTE_* procesados. */
+  eventosReportes: number;
+  /** Eventos MANTENIMIENTO_* procesados. */
+  eventosMantenimientos: number;
   /** tipo de evento (REPORTE_CREADO, MANTENIMIENTO_INICIADO...) → cantidad. */
   eventosPorTipo: Record<string, number>;
   reportesTotales: number;
   reportesPorEstado: Record<string, number>;
   reportesPorCategoria: Record<string, number>;
-  /** areaVerdeId (como string, clave JSON) → reportes. */
+  /** areaVerdeId (Map<Long, Long>: la clave JSON llega como string) → reportes. */
   reportesPorArea: Record<string, number>;
   mantenimientosProgramados: number;
   mantenimientosEnCurso: number;
   mantenimientosCompletados: number;
   tiempoPromedioResolucionSegundos: number | null;
-  /** Mensajes leídos de los tópicos .DLT (inválidos o con error no recuperable). */
-  mensajesEnDlt: number;
+  /** Mensajes de los tópicos .DLT que rechazó el grupo metricas-tiempo-real (no suma las copias de otros grupos). */
+  eventosDlt: number;
+  /** Mensajes leídos de los tópicos .DLT por grupo consumidor de origen (todos los grupos). */
+  eventosDltPorGrupo: Record<string, number>;
   ultimosMensajesDlt: MensajeDlt[];
   ultimoEvento: UltimoEvento | null;
+  /** Vista global por área (misma forma que los snapshots del tópico compactado). */
+  areas: MetricasAreaSnapshot[];
   /** Instant ISO-8601. */
-  generadoEn: string;
+  actualizadoEn: string;
 }
 
 /** GET /api/metricas/simulador (y respuesta de iniciar/detener) → EstadoSimuladorResponse. */
@@ -117,7 +134,12 @@ export interface ResultadoMensajeInvalido {
   key: string | null;
   contenido: string;
   topicoDltEsperado: string;
+  /** Explicación legible de lo que va a pasar con el mensaje. */
+  mensaje: string;
 }
+
+/** Query param `tipo` de POST /api/metricas/simulador/invalido. */
+export type TipoMensajeInvalido = 'json' | 'validacion';
 
 /**
  * Cómo llega la información al panel:

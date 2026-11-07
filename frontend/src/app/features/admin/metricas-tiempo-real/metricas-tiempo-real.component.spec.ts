@@ -4,32 +4,32 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { provideRouter } from '@angular/router';
 
 import { MetricasTiempoRealComponent, PUNTOS_SPARKLINE } from './metricas-tiempo-real.component';
-import { MetricasArea, MetricasResumen } from '../../../core/models/metricas.model';
+import { MetricasResumen } from '../../../core/models/metricas.model';
 
 const BASE = 'http://localhost:8084/api/metricas';
 
 /** Misma forma que MetricasGlobalesResponse (ms-metricas/.../dto). */
-const resumen = (eventosUltimoMinuto: number): MetricasResumen => ({
-  totalEventosProcesados: 42, eventosDuplicadosDescartados: 0, eventosUltimoMinuto,
+const resumen = (eventosPorMinuto: number): MetricasResumen => ({
+  totalEventosProcesados: 42, eventosDuplicadosDescartados: 0, eventosPorMinuto, eventosReportes: 30, eventosMantenimientos: 12,
   eventosPorTipo: { REPORTE_CREADO: 4 }, reportesTotales: 4,
   reportesPorEstado: { PENDIENTE: 3, RESUELTO: 1 }, reportesPorCategoria: { BASURA: 2, PODA: 2 }, reportesPorArea: { '1': 4 },
   mantenimientosProgramados: 0, mantenimientosEnCurso: 2, mantenimientosCompletados: 1, tiempoPromedioResolucionSegundos: 5400,
-  mensajesEnDlt: 7,
+  eventosDlt: 7,
+  eventosDltPorGrupo: { 'metricas-tiempo-real': 7, 'areas-reportes-sync': 5 },
   ultimosMensajesDlt: [{
     topicoDlt: 'areasverdes.reportes.eventos.DLT', topicoOriginal: 'areasverdes.reportes.eventos', particionOriginal: 2,
-    offsetOriginal: 15, key: '1', excepcion: 'DeserializationException', causa: 'JSON inválido', valor: '{x',
-    recibidoEn: '2026-11-07T10:00:00Z'
+    offsetOriginal: 15, grupoOriginal: 'areas-reportes-sync', key: '1', excepcion: 'DeserializationException',
+    causa: 'JSON inválido', valor: '{x', recibidoEn: '2026-11-07T10:00:00Z'
   }],
   ultimoEvento: null,
-  generadoEn: '2026-11-07T10:00:00Z'
+  // MetricasAreaSnapshot (vista global por área)
+  areas: [{
+    areaVerdeId: 1, areaNombre: 'Plaza Ñuñoa', reportesTotales: 4, reportesPorEstado: { PENDIENTE: 3 },
+    reportesPorCategoria: { BASURA: 2 }, mantenimientosEnCurso: 2, mantenimientosCompletados: 1,
+    tiempoPromedioResolucionSegundos: 5400, actualizadoEn: '2026-11-07T10:00:00Z'
+  }],
+  actualizadoEn: '2026-11-07T10:00:00Z'
 });
-
-/** Misma forma que MetricasAreaResponse. */
-const AREAS: MetricasArea[] = [{
-  areaVerdeId: 1, areaNombre: 'Plaza Ñuñoa', reportesTotales: 4, reportesPorEstado: { PENDIENTE: 3 },
-  reportesPorCategoria: { BASURA: 2 }, mantenimientosProgramados: 0, mantenimientosEnCurso: 2, mantenimientosCompletados: 1,
-  tiempoPromedioResolucionSegundos: 5400, eventosProcesados: 7, actualizadoEn: '2026-11-07T10:00:00Z'
-}];
 
 describe('MetricasTiempoRealComponent', () => {
   let component: MetricasTiempoRealComponent;
@@ -55,10 +55,10 @@ describe('MetricasTiempoRealComponent', () => {
     expect(component.modo()).toBe('conectando');
   });
 
-  it('muestra KPIs, barras, DLT y la tabla por área (GET /areas) al recibir un resumen', () => {
+  it('muestra KPIs, barras, DLT por grupo y la tabla por área (resumen.areas) al recibir un resumen', () => {
     component.aplicar(resumen(12));
-    http.expectOne(`${BASE}/areas`).flush(AREAS);
     fixture.detectChanges();
+    http.expectNone(`${BASE}/areas`);
     const html: string = fixture.nativeElement.textContent;
     expect(html).toContain('42');
     expect(html).toContain('areasverdes.reportes.eventos.DLT');
@@ -68,6 +68,26 @@ describe('MetricasTiempoRealComponent', () => {
     expect(html).toContain('Plaza Ñuñoa');
     expect(html).toContain('1 h 30 min');
     expect(component.barrasEstado().find(b => b.clave === 'PENDIENTE')?.pct).toBe(75);
+    expect(html).toContain('areas-reportes-sync');
+    expect(component.dltPorGrupo()).toEqual([
+      { grupo: 'metricas-tiempo-real', total: 7 }, { grupo: 'areas-reportes-sync', total: 5 }
+    ]);
+  });
+
+  it('muestra legible el error del backend (409 simulador en ejecución, 400 validación)', () => {
+    component.eventosPorSegundo = 10;
+    component.iniciarSimulador();
+    http.expectOne(r => r.url === `${BASE}/simulador/iniciar`).flush(
+      { timestamp: '2026-11-07T10:00:00Z', status: 409, error: 'Conflict', message: 'El simulador ya está corriendo; deténgalo antes de iniciar otra corrida' },
+      { status: 409, statusText: 'Conflict' });
+    expect(component.error()).toBe('Operación rechazada: El simulador ya está corriendo; deténgalo antes de iniciar otra corrida');
+
+    component.eventosPorSegundo = 900;
+    component.iniciarSimulador();
+    http.expectOne(r => r.url === `${BASE}/simulador/iniciar`).flush(
+      { timestamp: '2026-11-07T10:00:00Z', status: 400, error: 'Bad Request', message: 'eventosPorSegundo: debe estar entre 1 y 500' },
+      { status: 400, statusText: 'Bad Request' });
+    expect(component.error()).toBe('Datos inválidos: eventosPorSegundo: debe estar entre 1 y 500.');
   });
 
   it('conserva como máximo 60 puntos y agrupa muestras de menos de 1 s', () => {

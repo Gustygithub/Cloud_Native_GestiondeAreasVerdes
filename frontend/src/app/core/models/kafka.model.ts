@@ -111,6 +111,11 @@ export interface ParticionesActualizadas {
   nombre: string;
   particionesAnteriores: number;
   particionesActuales: number;
+  /**
+   * Nombre de la DLT hermana (`<nombre>.DLT`) si se amplió en la misma operación al mismo total;
+   * null si no había DLT o ya tenía suficientes particiones.
+   */
+  dltAmpliada: string | null;
 }
 
 export type EstadoConsumerGroup =
@@ -169,6 +174,11 @@ export interface ResetOffsetsRequest {
   estrategia: EstrategiaReset;
   /** Offset absoluto (OFFSET) o epoch millis / ISO-8601 (TIMESTAMP), como texto. Ignorado en EARLIEST/LATEST. */
   valor?: string | null;
+  /**
+   * true para posicionar un grupo que todavía no existe (se crea al comprometer los offsets).
+   * Por defecto (false/ausente) un groupId desconocido responde 404 en vez de crear un grupo fantasma.
+   */
+  crearSiNoExiste?: boolean | null;
 }
 
 /** OffsetReseteadoResponse */
@@ -185,4 +195,38 @@ export interface ResultadoResetOffsets {
   topico: string;
   estrategia: EstrategiaReset;
   particiones: OffsetReseteado[];
+}
+
+/* ---------------- Verificación del contrato de tópicos ---------------- */
+
+/** DiferenciaContratoResponse: propiedad fuera de contrato (esperado vs. actual; actual null si no está definida). */
+export interface DiferenciaContrato {
+  propiedad: string;
+  esperado: string | null;
+  actual: string | null;
+}
+
+/** VerificacionTopicoResponse */
+export interface VerificacionTopico {
+  nombre: string;
+  existe: boolean;
+  cumple: boolean;
+  diferencias: DiferenciaContrato[];
+}
+
+/** GET /topics/plataforma/verificacion → VerificacionPlataformaResponse (cumple solo si todos cumplen). */
+export interface VerificacionPlataforma {
+  cumple: boolean;
+  topicos: VerificacionTopico[];
+}
+
+/** Cuerpo de error de ms-kafka-admin y ms-metricas (GlobalExceptionHandler, RestAuthEntryPoint...). */
+export interface ErrorResponse {
+  /** Instant ISO-8601. */
+  timestamp: string;
+  status: number;
+  /** Reason phrase HTTP (Bad Request, Conflict, Service Unavailable...). */
+  error: string;
+  /** Mensaje legible en español (en 400 de validación: "campo: mensaje, campo: mensaje"). */
+  message: string;
 }
