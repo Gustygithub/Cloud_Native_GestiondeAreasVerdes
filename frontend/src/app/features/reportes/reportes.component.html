@@ -1,51 +1,68 @@
-<section class="reportes">
+<section class="reportes" aria-labelledby="titulo-reportes">
   <header class="page-head">
-    <div>
-      <h1>{{ esAdmin ? 'Todos los reportes' : 'Mis reportes' }}</h1>
-      <p class="muted">
-        {{ esAdmin ? 'Revisa y actualiza el estado de los reportes ciudadanos.' : 'Reporta un problema y sigue su avance.' }}
-      </p>
+    <div class="head-text">
+      <span class="icon-chip" aria-hidden="true"><app-icon name="clipboard-list" [size]="22" /></span>
+      <div>
+        <h1 id="titulo-reportes">{{ esAdmin ? 'Todos los reportes' : 'Mis reportes' }}</h1>
+        <p class="muted">
+          {{ esAdmin ? 'Revisa y actualiza el estado de los reportes ciudadanos.' : 'Reporta un problema y sigue su avance.' }}
+        </p>
+      </div>
     </div>
     <span class="contador">{{ reportes.length }} {{ reportes.length === 1 ? 'reporte' : 'reportes' }}</span>
   </header>
 
   @if (error) {
-    <div class="alert">⚠️ {{ error }}</div>
+    <div class="alert alert-warn" role="alert"><app-icon name="alert" /> <span>{{ error }}</span></div>
+  }
+  @if (mensajeOk) {
+    <div class="alert alert-ok" role="status"><app-icon name="check-circle" /> <span>{{ mensajeOk }}</span></div>
   }
 
   <div class="layout" [class.con-form]="puedeCrear">
     <!-- Lista de reportes -->
-    <div class="card lista">
+    <section class="card lista" aria-labelledby="titulo-lista">
+      <h2 id="titulo-lista" class="card-title"><app-icon name="inbox" /> Reportes registrados</h2>
       @if (cargando) {
-        <p class="loading">⏳ Cargando reportes...</p>
+        <p class="loading" role="status" aria-live="polite"><app-icon name="clock" /> Cargando reportes...</p>
+      } @else if (reportes.length === 0) {
+        <div class="vacio" role="status">
+          <span class="icon-chip" aria-hidden="true"><app-icon name="sprout" [size]="28" /></span>
+          <p class="vacio-titulo">Todavía no hay reportes registrados.</p>
+          <p class="muted">{{ puedeCrear ? 'Cuando veas un problema en una plaza o parque, repórtalo con el formulario.' : 'Los nuevos reportes ciudadanos aparecerán aquí.' }}</p>
+        </div>
       } @else {
         <div class="table-wrap">
-          <table class="data">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Área verde</th>
-                <th>Categoría</th>
-                <th>Descripción</th>
-                <th>Estado</th>
+          <table class="data tabla-reportes" role="table">
+            <caption class="sr-only">Listado de reportes con su área verde, categoría, descripción y estado</caption>
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader">#</th>
+                <th scope="col" role="columnheader">Área verde</th>
+                <th scope="col" role="columnheader">Categoría</th>
+                <th scope="col" role="columnheader">Descripción</th>
+                <th scope="col" role="columnheader">Estado</th>
                 @if (esAdmin) {
-                  <th>Ciudadano</th>
-                  <th>Cambiar estado</th>
+                  <th scope="col" role="columnheader">Ciudadano</th>
+                  <th scope="col" role="columnheader">Cambiar estado</th>
                 }
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               @for (reporte of reportes; track reporte.id) {
-                <tr>
-                  <td class="id">{{ reporte.id }}</td>
-                  <td><strong>{{ reporte.areaVerdeNombre }}</strong></td>
-                  <td>{{ etiquetaCategoria(reporte.categoria) }}</td>
-                  <td class="desc">{{ reporte.descripcion }}</td>
-                  <td><span class="badge" [ngClass]="claseBadge(reporte.estado)">{{ etiquetaEstado(reporte.estado) }}</span></td>
+                <tr role="row">
+                  <td role="cell" class="id" data-label="N.º">{{ reporte.id }}</td>
+                  <td role="cell" class="area" data-label="Área verde"><strong>{{ reporte.areaVerdeNombre }}</strong></td>
+                  <td role="cell" data-label="Categoría">
+                    <span class="cat"><app-icon [name]="iconoCategoria(reporte.categoria)" [size]="18" />{{ etiquetaCategoria(reporte.categoria) }}</span>
+                  </td>
+                  <td role="cell" class="desc" data-label="Descripción">{{ reporte.descripcion }}</td>
+                  <td role="cell" data-label="Estado"><span class="badge" [ngClass]="claseBadge(reporte.estado)">{{ etiquetaEstado(reporte.estado) }}</span></td>
                   @if (esAdmin) {
-                    <td>{{ reporte.ciudadanoNombre }}</td>
-                    <td>
-                      <select [ngModel]="reporte.estado" (ngModelChange)="cambiarEstado(reporte, $event)">
+                    <td role="cell" data-label="Ciudadano">{{ reporte.ciudadanoNombre }}</td>
+                    <td role="cell" data-label="Cambiar estado">
+                      <select [ngModel]="reporte.estado" (ngModelChange)="cambiarEstado(reporte, $event)"
+                              [attr.aria-label]="'Cambiar estado del reporte ' + reporte.id">
                         @for (estado of estados; track estado) {
                           <option [value]="estado">{{ etiquetaEstado(estado) }}</option>
                         }
@@ -53,46 +70,59 @@
                     </td>
                   }
                 </tr>
-              } @empty {
-                <tr><td class="empty" [attr.colspan]="esAdmin ? 7 : 5">Todavía no hay reportes registrados.</td></tr>
               }
             </tbody>
           </table>
         </div>
       }
-    </div>
+    </section>
 
     <!-- Formulario de nuevo reporte (solo Ciudadano) -->
     @if (puedeCrear) {
-      <form class="card nuevo-reporte" (ngSubmit)="crearReporte()">
-        <h2 class="card-title">📝 Reportar un problema</h2>
+      <form class="card nuevo-reporte" #f="ngForm" (ngSubmit)="crearReporte(f)" novalidate aria-labelledby="titulo-form">
+        <h2 id="titulo-form" class="card-title"><app-icon name="file-text" /> Reportar un problema</h2>
 
-        <label class="field">
-          <span>Área verde</span>
-          <select name="areaVerde" [(ngModel)]="nuevaAreaVerdeId" required>
+        <div class="field">
+          <label for="rep-area"><span>Área verde</span></label>
+          <select id="rep-area" name="areaVerde" [(ngModel)]="nuevaAreaVerdeId" #area="ngModel" required
+                  [attr.aria-describedby]="area.invalid && (area.touched || f.submitted) ? 'rep-area-ayuda rep-area-error' : 'rep-area-ayuda'"
+                  [attr.aria-invalid]="area.invalid && (area.touched || f.submitted)">
             <option [ngValue]="null">Selecciona una plaza o parque</option>
-            @for (area of areasVerdes; track area.id) {
-              <option [ngValue]="area.id">{{ area.nombre }} · {{ area.ubicacion }}</option>
+            @for (a of areasVerdes; track a.id) {
+              <option [ngValue]="a.id">{{ a.nombre }} · {{ a.ubicacion }}</option>
             }
           </select>
-        </label>
+          <small id="rep-area-ayuda" class="ayuda">Elige el lugar donde viste el problema.</small>
+          @if (area.invalid && (area.touched || f.submitted)) {
+            <small id="rep-area-error" class="error" role="alert"><app-icon name="alert-octagon" [size]="16" /> Selecciona un área verde.</small>
+          }
+        </div>
 
-        <label class="field">
-          <span>Categoría</span>
-          <select name="categoria" [(ngModel)]="nuevaCategoria" required>
+        <fieldset class="field categorias">
+          <legend>Categoría</legend>
+          <div class="cat-grid">
             @for (categoria of categorias; track categoria) {
-              <option [value]="categoria">{{ etiquetaCategoria(categoria) }}</option>
+              <label class="cat-opcion">
+                <input type="radio" name="categoria" [value]="categoria" [(ngModel)]="nuevaCategoria" required />
+                <span class="cat-card"><app-icon [name]="iconoCategoria(categoria)" [size]="22" />{{ etiquetaCategoria(categoria) }}<app-icon class="check" name="check-circle" [size]="16" /></span>
+              </label>
             }
-          </select>
-        </label>
+          </div>
+        </fieldset>
 
-        <label class="field">
-          <span>Descripción</span>
-          <textarea name="descripcion" [(ngModel)]="nuevaDescripcion" rows="4"
-                    placeholder="Describe el problema que observaste..." required></textarea>
-        </label>
+        <div class="field">
+          <label for="rep-desc"><span>Descripción</span></label>
+          <textarea id="rep-desc" name="descripcion" [(ngModel)]="nuevaDescripcion" #desc="ngModel" rows="4"
+                    placeholder="Ej.: basurero desbordado junto a los juegos" required
+                    [attr.aria-describedby]="desc.invalid && (desc.touched || f.submitted) ? 'rep-desc-ayuda rep-desc-error' : 'rep-desc-ayuda'"
+                    [attr.aria-invalid]="desc.invalid && (desc.touched || f.submitted)"></textarea>
+          <small id="rep-desc-ayuda" class="ayuda">Cuenta qué viste y dónde exactamente, para que el equipo lo encuentre rápido.</small>
+          @if (desc.invalid && (desc.touched || f.submitted)) {
+            <small id="rep-desc-error" class="error" role="alert"><app-icon name="alert-octagon" [size]="16" /> Describe el problema.</small>
+          }
+        </div>
 
-        <button type="submit" class="btn btn-primary btn-block">Enviar reporte</button>
+        <button type="submit" class="btn btn-primary btn-block"><app-icon name="arrow-right" /> Enviar reporte</button>
       </form>
     }
   </div>

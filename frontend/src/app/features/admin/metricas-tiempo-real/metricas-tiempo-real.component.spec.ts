@@ -99,6 +99,35 @@ describe('MetricasTiempoRealComponent', () => {
     expect(component.sparkline().linea).not.toBe('');
   });
 
+  it('pausa y reanuda el gráfico sin dejar de recibir datos', () => {
+    component.aplicar(resumen(3), 1000);
+    component.aplicar(resumen(5), 2000);
+    component.alternarPausa();
+    fixture.detectChanges();
+    expect(component.pausado()).toBeTrue();
+    component.aplicar(resumen(9), 3000);
+    expect(component.historial()).toEqual([3, 5, 9]);
+    expect(component.serie()).toEqual([3, 5]);
+    expect(component.resumenSerie().actual).toBe(5);
+    const boton: HTMLButtonElement = fixture.nativeElement.querySelector('.chart-head button');
+    expect(boton.textContent).toContain('Reanudar');
+    expect(boton.getAttribute('aria-pressed')).toBe('true');
+    boton.click();
+    fixture.detectChanges();
+    expect(component.pausado()).toBeFalse();
+    expect(component.serie()).toEqual([3, 5, 9]);
+    expect(component.ultimasMuestras()[0]).toEqual({ etiqueta: 'Actual', valor: 9 });
+    expect(boton.textContent).toContain('Pausar');
+  });
+
+  it('usa tokens de color por estado y muestra el indicador de conexión como status', () => {
+    expect(component.colorEstado('EN_REVISION')).toBe('var(--st-revision)');
+    expect(component.colorEstado('PENDIENTE')).toBe('var(--st-pendiente)');
+    const estado: HTMLElement = fixture.nativeElement.querySelector('.conexion');
+    expect(estado.getAttribute('role')).toBe('status');
+    expect(estado.querySelector('.live-dot')).not.toBeNull();
+  });
+
   it('formatea duraciones', () => {
     expect(component.formatoDuracion(null)).toBe('—');
     expect(component.formatoDuracion(45)).toBe('45 s');
