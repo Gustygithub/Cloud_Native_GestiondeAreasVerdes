@@ -1,4 +1,4 @@
-import { Component, OnDestroy, OnInit } from '@angular/core';
+import { Component, ElementRef, HostListener, OnDestroy, OnInit } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { MsalBroadcastService, MsalService } from '@azure/msal-angular';
 import {
@@ -11,11 +11,13 @@ import { Subject } from 'rxjs';
 import { filter, takeUntil } from 'rxjs/operators';
 import { AuthService } from './core/services/auth.service';
 import { environment } from '../environments/environment';
+import { IconComponent } from './shared/icon/icon.component';
+import { LogoComponent } from './shared/logo/logo.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, IconComponent, LogoComponent],
   templateUrl: './app.component.html',
   styleUrl: './app.component.scss'
 })
@@ -27,6 +29,7 @@ export class AppComponent implements OnInit, OnDestroy {
     private msalBroadcastService: MsalBroadcastService,
     private msalService: MsalService,
     private router: Router,
+    private host: ElementRef<HTMLElement>,
     public auth: AuthService
   ) {}
 
@@ -105,8 +108,50 @@ export class AppComponent implements OnInit, OnDestroy {
     ).toUpperCase();
   }
 
+  alternarMenu(): void {
+    if (this.menuAbierto) {
+      this.cerrarMenu();
+      return;
+    }
+    this.menuAbierto = true;
+    // Tras renderizar el drawer, lleva el foco dentro de #menu-lateral.
+    setTimeout(() => this.enfocarDentroDelMenu());
+  }
+
+  /** Cierra el menú; si estaba abierto devuelve el foco al botón que lo abrió. */
   cerrarMenu(): void {
+    if (!this.menuAbierto) return;
     this.menuAbierto = false;
+    // .main deja de ser inert tras la detección de cambios: enfoca después.
+    setTimeout(() => this.buscar('.hamburguesa')?.focus());
+  }
+
+  /** Cierra el menú lateral móvil con la tecla Escape. */
+  @HostListener('document:keydown.escape')
+  alPresionarEscape(): void {
+    if (this.menuAbierto) {
+      this.cerrarMenu();
+    }
+  }
+
+  private enfocarDentroDelMenu(): void {
+    if (!this.menuAbierto) return;
+    const cerrar = this.buscar('#menu-lateral .cerrar');
+    cerrar?.focus();
+    // Si el botón cerrar no es enfocable (oculto en escritorio), usa el primer enlace.
+    if (document.activeElement !== cerrar) {
+      this.buscar('#menu-lateral .nav a')?.focus();
+    }
+  }
+
+  private buscar(selector: string): HTMLElement | null {
+    return this.host.nativeElement.querySelector<HTMLElement>(selector);
+  }
+
+  /** Mueve el foco al contenido principal (enlace "Saltar al contenido"). */
+  irAlContenido(evento: Event): void {
+    evento.preventDefault();
+    document.getElementById('contenido')?.focus();
   }
 
   logout(): void {

@@ -10,6 +10,7 @@ import {
   ParticionInfo, TopicoDetalle, TopicoResumen, VerificacionPlataforma
 } from '../../../core/models/kafka.model';
 import { KafkaAdminService } from '../../../core/services/kafka-admin.service';
+import { IconComponent } from '../../../shared/icon/icon.component';
 import { mensajeErrorBackend } from '../../../core/services/mensaje-error';
 
 const INTERVALO_AUTO_MS = 5000;
@@ -24,7 +25,7 @@ export const POLITICAS_LIMPIEZA = ['delete', 'compact', 'compact,delete'];
 @Component({
   selector: 'app-kafka-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, IconComponent],
   templateUrl: './kafka-panel.component.html',
   styleUrl: './kafka-panel.component.scss'
 })
@@ -146,6 +147,10 @@ export class KafkaPanelComponent implements OnInit {
       next: v => { this.verificacion = v; this.errorVerificacion = ''; this.verificando = false; },
       error: err => { this.errorVerificacion = this.mensajeError(err); this.verificando = false; }
     });
+  }
+
+  get lagTotalGrupos(): number {
+    return this.grupos.reduce((t, g) => t + g.lagTotal, 0);
   }
 
   get topicosFueraDeContrato(): number {

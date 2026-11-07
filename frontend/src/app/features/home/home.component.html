@@ -1,75 +1,139 @@
 @if (!auth.isLoggedIn()) {
   <!-- ===== Landing pública (sin sesión) ===== -->
   <div class="landing">
-    <div class="landing-hero">
-      <div class="hero-copy">
-        <span class="pill">🌱 Ciudad más verde</span>
-        <h1>Cuida tus plazas y parques.<br>Empieza reportando.</h1>
-        <p>
-          Plataforma ciudadana para reportar problemas en las áreas verdes de tu comuna
-          —basura, poda, iluminación o juegos dañados— y seguir su reparación en tiempo real.
-        </p>
-        @if (demo) {
-          <div class="demo-box">
-            <span class="demo-tag">🧪 Modo demo — prueba local sin Azure</span>
-            <div class="hero-actions">
-              <button class="btn btn-lime" (click)="loginDemo('Ciudadano')">Entrar como Ciudadano</button>
-              <button class="btn btn-primary" (click)="loginDemo('Admin')">Entrar como Administrador</button>
-            </div>
-            <a class="hero-link-plain" href="#como-funciona">Ver cómo funciona ↓</a>
-          </div>
-        } @else {
-          <div class="hero-actions">
-            <button class="btn btn-lime" (click)="login()">Comenzar ahora →</button>
-            <a class="btn btn-outline hero-link" href="#como-funciona">Cómo funciona</a>
-          </div>
-        }
-        <div class="hero-stats">
-          <div><strong>4</strong><span>categorías</span></div>
-          <div><strong>100%</strong><span>seguimiento</span></div>
-          <div><strong>24/7</strong><span>disponible</span></div>
-        </div>
-      </div>
-      <div class="hero-art" aria-hidden="true">
-        <div class="leaf leaf-1">🌿</div>
-        <div class="leaf leaf-2">🍃</div>
-        <div class="hero-card">
-          <div class="hc-top"><span class="badge badge-resuelto">Resuelto</span><small>Plaza Ñuñoa</small></div>
-          <div class="hc-body">🌳 Poda de árboles completada</div>
-          <div class="hc-bar"><span></span></div>
-        </div>
-      </div>
-    </div>
+    <a class="skip-link" href="#contenido">Saltar al contenido</a>
+    <header class="top wrap">
+      <app-logo tone="light" [size]="44" />
+      @if (!demo) {
+        <button class="btn btn-outline on-dk" (click)="login()">
+          <app-icon name="log-in" [size]="18" /> Iniciar sesión
+        </button>
+      }
+    </header>
 
-    <div class="landing-how" id="como-funciona">
-      <h2>Cómo funciona</h2>
-      <div class="steps">
-        <div class="step">
-          <span class="step-ico">🔐</span>
-          <h3>1. Inicia sesión</h3>
-          <p>Accede de forma segura con tu cuenta (Azure AD). Tus datos están protegidos.</p>
+    <main id="contenido">
+      <section class="hero dk" aria-labelledby="hero-titulo">
+        <div class="wrap hero-grid">
+          <div class="hero-copy">
+            <app-logo variant="mark" tone="light" [size]="72" />
+            <span class="pill f"><app-icon name="sprout" [size]="16" /> Ciudad más verde</span>
+            <h1 id="hero-titulo">Cuida tus plazas y parques.<br>Empieza reportando.</h1>
+            <p class="lead">
+              Plataforma ciudadana para reportar problemas en las áreas verdes de tu comuna
+              —basura, poda, iluminación o juegos dañados— y seguir su reparación en tiempo real.
+            </p>
+            @if (demo) {
+              <div class="demo-box">
+                <span class="demo-tag f"><app-icon name="flask" [size]="16" /> Modo demo — prueba local sin Azure</span>
+                <div class="actions">
+                  <button class="btn btn-lime" (click)="loginDemo('Ciudadano')">
+                    <app-icon name="user" [size]="18" /> Entrar como Ciudadano
+                  </button>
+                  <button class="btn btn-outline on-dk" (click)="loginDemo('Admin')">
+                    <app-icon name="shield-check" [size]="18" /> Entrar como Administrador
+                  </button>
+                </div>
+                <a class="plain f" href="#como-funciona">Ver cómo funciona <app-icon name="arrow-down" [size]="16" /></a>
+              </div>
+            } @else {
+              <div class="actions">
+                <button class="btn btn-lime" (click)="login()">
+                  Comenzar ahora <app-icon name="arrow-right" [size]="18" />
+                </button>
+                <a class="btn btn-outline on-dk" href="#como-funciona">Cómo funciona</a>
+              </div>
+            }
+            <ul class="stats">
+              <li><strong>4</strong><span>categorías</span></li>
+              <li><strong>100%</strong><span>seguimiento</span></li>
+              <li><strong>24/7</strong><span>disponible</span></li>
+            </ul>
+          </div>
+
+          <div class="hero-art" aria-hidden="true">
+            <svg class="art-bg" viewBox="0 0 400 320" focusable="false">
+              <circle cx="300" cy="80" r="70" fill="currentColor" opacity=".08" />
+              <circle cx="90" cy="250" r="90" fill="currentColor" opacity=".06" />
+              <path d="M0 260 Q100 200 200 245 T400 230 V320 H0Z" fill="currentColor" opacity=".1" />
+            </svg>
+            <div class="hc">
+              <div class="hc-top">
+                <span class="badge badge-resuelto">Resuelto</span>
+                <small class="f"><app-icon name="map-pin" [size]="14" /> Plaza Ñuñoa</small>
+              </div>
+              <div class="hc-body">
+                <span class="icon-chip"><app-icon name="trees" [size]="22" /></span>
+                <strong>Poda de árboles completada</strong>
+              </div>
+              <ol>
+                <li class="ok f"><app-icon name="check-circle" [size]="16" /> Reportado</li>
+                <li class="ok f"><app-icon name="check-circle" [size]="16" /> En mantenimiento</li>
+                <li class="ok f"><app-icon name="check-circle" [size]="16" /> Resuelto</li>
+              </ol>
+              <div class="hc-bar"></div>
+            </div>
+            <span class="float f1 icon-chip sun"><app-icon name="sun" [size]="22" /></span>
+            <span class="float f2 icon-chip teal"><app-icon name="bell" [size]="22" /></span>
+          </div>
         </div>
-        <div class="step">
-          <span class="step-ico">📝</span>
-          <h3>2. Reporta</h3>
-          <p>Elige el área verde, la categoría del problema y describe lo que viste.</p>
-        </div>
-        <div class="step">
-          <span class="step-ico">📈</span>
-          <h3>3. Da seguimiento</h3>
-          <p>Sigue el estado de tu reporte hasta que la municipalidad lo resuelve.</p>
-        </div>
+      </section>
+
+      <section class="wrap block" id="como-funciona" aria-labelledby="como-titulo">
+        <h2 id="como-titulo">Cómo funciona</h2>
+        <ol class="grid3 steps">
+          <li class="card">
+            <span class="icon-chip"><app-icon name="lock" [size]="22" /></span>
+            <h3>1. Inicia sesión</h3>
+            <p>Accede de forma segura con tu cuenta (Azure AD). Tus datos están protegidos.</p>
+          </li>
+          <li class="card">
+            <span class="icon-chip sun"><app-icon name="file-text" [size]="22" /></span>
+            <h3>2. Reporta</h3>
+            <p>Elige el área verde, la categoría del problema y describe lo que viste.</p>
+          </li>
+          <li class="card">
+            <span class="icon-chip teal"><app-icon name="chart-line" [size]="22" /></span>
+            <h3>3. Da seguimiento</h3>
+            <p>Sigue el estado de tu reporte hasta que la municipalidad lo resuelve.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="wrap block" aria-labelledby="benef-titulo">
+        <h2 id="benef-titulo">Por qué usarla</h2>
+        <ul class="grid3 benef">
+          <li>
+            <app-icon name="zap" [size]="22" />
+            <div><h3>Rápido y simple</h3><p>Un reporte toma menos de un minuto desde el celular.</p></div>
+          </li>
+          <li>
+            <app-icon name="eye" [size]="22" />
+            <div><h3>Transparente</h3><p>Ves cada cambio de estado, sin llamar ni esperar.</p></div>
+          </li>
+          <li>
+            <app-icon name="users" [size]="22" />
+            <div><h3>Comunitario</h3><p>Tus reportes ayudan a priorizar el cuidado de la comuna.</p></div>
+          </li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap foot-in">
+        <app-logo tone="light" [size]="36" />
+        <small>Plataforma ciudadana para el cuidado de las áreas verdes de la comuna.</small>
       </div>
-    </div>
+    </footer>
   </div>
 } @else {
   <!-- ===== Bienvenida (con sesión) ===== -->
-  <section class="bienvenida">
-    <div class="hero-mini">
+  <section class="bienvenida" aria-labelledby="hola-titulo">
+    <div class="hero-mini dk">
+      <app-logo variant="mark" tone="light" [size]="56" />
       <div>
-        <span class="pill">Hola de nuevo 👋</span>
-        <h1>{{ auth.displayName || 'Ciudadano' }}</h1>
-        <p class="muted">
+        <span class="pill f"><app-icon name="hand" [size]="16" /> Hola de nuevo</span>
+        <h1 id="hola-titulo">{{ auth.displayName || 'Ciudadano' }}</h1>
+        <p>
           {{ auth.hasRole('Admin')
             ? 'Gestiona las áreas verdes, revisa reportes y programa mantenimientos.'
             : 'Reporta problemas en tus plazas y parques, y sigue su avance.' }}
@@ -77,25 +141,26 @@
       </div>
     </div>
 
-    <div class="acciones-grid">
-      <a class="accion-card" routerLink="/reportes">
-        <span class="ac-ico">📝</span>
+    <h2 class="sr-only">Accesos rápidos</h2>
+    <div class="grid3">
+      <a class="card accion" routerLink="/reportes">
+        <span class="icon-chip"><app-icon name="clipboard-list" [size]="22" /></span>
         <h3>{{ auth.hasRole('Admin') ? 'Ver reportes' : 'Mis reportes' }}</h3>
         <p>{{ auth.hasRole('Admin') ? 'Revisa y actualiza el estado de todos los reportes.' : 'Crea un reporte nuevo o revisa el estado de los tuyos.' }}</p>
-        <span class="ac-link">Entrar →</span>
+        <span class="go f">Entrar <app-icon name="arrow-right" [size]="16" /></span>
       </a>
 
       @if (auth.hasRole('Admin')) {
-        <a class="accion-card" routerLink="/admin">
-          <span class="ac-ico">🛠️</span>
+        <a class="card accion" routerLink="/admin">
+          <span class="icon-chip teal"><app-icon name="wrench" [size]="22" /></span>
           <h3>Panel Admin</h3>
           <p>Administra áreas verdes y programa mantenimientos.</p>
-          <span class="ac-link">Entrar →</span>
+          <span class="go f">Entrar <app-icon name="arrow-right" [size]="16" /></span>
         </a>
       }
 
-      <div class="accion-card estatica">
-        <span class="ac-ico">🌳</span>
+      <div class="card">
+        <span class="icon-chip sun"><app-icon name="trees" [size]="22" /></span>
         <h3>Ciudad más verde</h3>
         <p>Cada reporte ayuda a mantener sanas las plazas y parques de tu comuna.</p>
       </div>

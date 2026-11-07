@@ -4,47 +4,56 @@
       <h1>Panel de administración</h1>
       <p class="muted">Métricas, áreas verdes, mantenimientos y mensajería de la comuna.</p>
     </div>
-    <nav class="accesos" aria-label="Streaming con Kafka">
-      <a routerLink="/admin/metricas" class="btn btn-ghost btn-sm">📈 Métricas en tiempo real</a>
-      <a routerLink="/admin/kafka" class="btn btn-ghost btn-sm">🧵 Kafka</a>
-    </nav>
   </header>
 
+  <nav class="accesos" aria-label="Streaming con Kafka">
+    <a routerLink="/admin/metricas" class="acceso">
+      <span class="icon-chip teal"><app-icon name="activity" [size]="22" /></span>
+      <span class="acceso-txt"><strong>Métricas en tiempo real</strong><span>Reportes y eventos en vivo vía Kafka</span></span>
+      <app-icon name="arrow-right" class="acceso-ir" />
+    </a>
+    <a routerLink="/admin/kafka" class="acceso">
+      <span class="icon-chip violet"><app-icon name="waypoints" [size]="22" /></span>
+      <span class="acceso-txt"><strong>Kafka</strong><span>Tópicos, grupos de consumo y clúster</span></span>
+      <app-icon name="arrow-right" class="acceso-ir" />
+    </a>
+  </nav>
+
   @if (error) {
-    <div class="alert">⚠️ {{ error }}</div>
+    <div class="alert" role="alert"><app-icon name="alert" /><span>{{ error }}</span></div>
   }
 
   <!-- ===== Métricas ===== -->
-  <div class="stats">
+  <div class="stats" role="status" aria-live="polite" aria-label="Indicadores del panel">
     <div class="stat-card">
-      <span class="stat-ico verde">📋</span>
+      <span class="icon-chip"><app-icon name="clipboard-list" [size]="24" /></span>
       <div><strong>{{ totalReportes }}</strong><span>Reportes totales</span></div>
     </div>
     <div class="stat-card">
-      <span class="stat-ico naranja">⏳</span>
+      <span class="icon-chip sun"><app-icon name="clock" [size]="24" /></span>
       <div><strong>{{ totalPendientes }}</strong><span>Pendientes</span></div>
     </div>
     <div class="stat-card">
-      <span class="stat-ico ok">✅</span>
+      <span class="icon-chip teal"><app-icon name="check-circle" [size]="24" /></span>
       <div><strong>{{ totalResueltos }}</strong><span>Resueltos</span></div>
     </div>
     <div class="stat-card">
-      <span class="stat-ico morado">🛠️</span>
+      <span class="icon-chip violet"><app-icon name="wrench" [size]="24" /></span>
       <div><strong>{{ areasEnMantenimiento }}</strong><span>Áreas en mantenimiento</span></div>
     </div>
   </div>
 
   <!-- ===== Distribución de estados (gráfico CSS) ===== -->
   <div class="card grafico">
-    <h2 class="card-title">📊 Reportes por estado</h2>
-    <div class="barras">
+    <h2 class="card-title"><app-icon name="bar-chart" />Reportes por estado</h2>
+    <div class="barras" role="list" aria-label="Distribución de reportes por estado">
       @for (d of distribucionEstados; track d.estado) {
-        <div class="barra-row">
+        <div class="barra-row" role="listitem">
           <span class="barra-label">{{ d.label }}</span>
-          <div class="barra-track">
-            <div class="barra-fill" [ngClass]="claseBadge(d.estado)" [style.width.%]="d.pct"></div>
+          <div class="barra-track" aria-hidden="true">
+            <div class="barra-fill" [ngClass]="claseBadge(d.estado)" [style.transform]="'scaleX(' + (d.pct > 0 ? d.pct : 1) / 100 + ')'"></div>
           </div>
-          <span class="barra-val">{{ d.total }}</span>
+          <span class="barra-val">{{ d.total }}<span class="sr-only"> reportes ({{ d.pct }}%)</span></span>
         </div>
       }
     </div>
@@ -53,11 +62,12 @@
   <!-- ===== Gestión de áreas verdes + Programar mantenimiento ===== -->
   <div class="columnas">
     <div class="card">
-      <h2 class="card-title">🌳 Áreas verdes</h2>
+      <h2 class="card-title"><app-icon name="trees" />Áreas verdes</h2>
       <div class="table-wrap">
         <table class="data">
+          <caption class="sr-only">Áreas verdes registradas</caption>
           <thead>
-            <tr><th>Nombre</th><th>Ubicación</th><th>Tipo</th><th>Estado</th><th class="col-num" title="Reportes pendientes">Pendientes</th><th></th></tr>
+            <tr><th>Nombre</th><th>Ubicación</th><th>Tipo</th><th>Estado</th><th class="col-num" title="Reportes pendientes">Pendientes</th><th><span class="sr-only">Acciones</span></th></tr>
           </thead>
           <tbody>
             @for (area of areasVerdes; track area.id) {
@@ -72,9 +82,9 @@
                 </td>
                 <td>
                   @if (area.estado === 'INACTIVA') {
-                    <button class="btn btn-ghost btn-sm" (click)="habilitarArea(area)">Habilitar</button>
+                    <button class="btn btn-ghost btn-sm" (click)="habilitarArea(area)"><app-icon name="play" [size]="16" />Habilitar</button>
                   } @else {
-                    <button class="btn btn-outline btn-sm" (click)="deshabilitarArea(area)">Deshabilitar</button>
+                    <button class="btn btn-outline btn-sm" (click)="deshabilitarArea(area)"><app-icon name="pause" [size]="16" />Deshabilitar</button>
                   }
                 </td>
               </tr>
@@ -86,7 +96,7 @@
       </div>
 
       <form class="sub-form" (ngSubmit)="crearAreaVerde()">
-        <h3>Nueva área verde</h3>
+        <h3><app-icon name="plus" [size]="18" />Nueva área verde</h3>
         <div class="grid-2">
           <label class="field"><span>Nombre</span><input name="nombre" [(ngModel)]="nuevaAreaNombre" required /></label>
           <label class="field"><span>Ubicación</span><input name="ubicacion" [(ngModel)]="nuevaAreaUbicacion" required /></label>
@@ -97,12 +107,12 @@
             @for (tipo of tipos; track tipo) { <option [value]="tipo">{{ tipo }}</option> }
           </select>
         </label>
-        <button type="submit" class="btn btn-primary">Crear área verde</button>
+        <button type="submit" class="btn btn-primary"><app-icon name="plus" [size]="18" />Crear área verde</button>
       </form>
     </div>
 
     <div class="card">
-      <h2 class="card-title">🗓️ Programar mantenimiento</h2>
+      <h2 class="card-title"><app-icon name="calendar" />Programar mantenimiento</h2>
       <p class="muted ayuda">Elige un área y los reportes pendientes que este mantenimiento resolverá.</p>
 
       <form class="sub-form" (ngSubmit)="programarMantenimiento()">
@@ -122,8 +132,8 @@
           <label class="field"><span>Responsable (opcional)</span><input name="responsable" [(ngModel)]="mantenimientoResponsable" /></label>
         </div>
 
-        <div class="field">
-          <span>Reportes pendientes a resolver</span>
+        <div class="field" role="group" aria-labelledby="lbl-pendientes">
+          <span id="lbl-pendientes">Reportes pendientes a resolver</span>
           <div class="checklist">
             @for (reporte of reportesPendientes; track reporte.id) {
               <label class="check-item" [class.marcado]="reportesSeleccionados.has(reporte.id)">
@@ -136,18 +146,19 @@
           </div>
         </div>
 
-        <button type="submit" class="btn btn-primary">Programar mantenimiento</button>
+        <button type="submit" class="btn btn-primary"><app-icon name="calendar" [size]="18" />Programar mantenimiento</button>
       </form>
     </div>
   </div>
 
   <!-- ===== Mantenimientos ===== -->
   <div class="card">
-    <h2 class="card-title">🔧 Mantenimientos</h2>
+    <h2 class="card-title"><app-icon name="wrench" />Mantenimientos</h2>
     <div class="table-wrap">
       <table class="data">
+        <caption class="sr-only">Mantenimientos programados</caption>
         <thead>
-          <tr><th>#</th><th>Área verde</th><th>Fecha</th><th>Estado</th><th>Responsable</th><th>Reportes</th><th></th></tr>
+          <tr><th>#</th><th>Área verde</th><th>Fecha</th><th>Estado</th><th>Responsable</th><th>Reportes</th><th><span class="sr-only">Acciones</span></th></tr>
         </thead>
         <tbody>
           @for (m of mantenimientos; track m.id) {
@@ -160,7 +171,7 @@
               <td class="muted">{{ m.reportes.length }}</td>
               <td>
                 @if (m.estado !== 'COMPLETADO') {
-                  <button class="btn btn-ghost btn-sm" (click)="completarMantenimiento(m)">Marcar completado</button>
+                  <button class="btn btn-ghost btn-sm" (click)="completarMantenimiento(m)"><app-icon name="check-circle" [size]="16" />Marcar completado</button>
                 }
               </td>
             </tr>
