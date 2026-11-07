@@ -1931,7 +1931,9 @@ H="Authorization: Bearer $TOKEN"
 ### Evidencia de prueba local
 
 Resultados obtenidos el **2026-11-07** contra el clúster de [`docker-compose-kafka.yml`](docker-compose-kafka.yml)
-(3 brokers) con los cinco microservicios corriendo en el host:
+(3 brokers) con los cinco microservicios corriendo en el host. Las pruebas por API usaron tokens
+firmados por un emisor OIDC local de prueba (mismo formato de claims que Entra); la última fila
+repite el recorrido desde el frontend con el **login real de Microsoft Entra External ID**:
 
 | Prueba | Resultado |
 |---|---|
@@ -1949,6 +1951,7 @@ Resultados obtenidos el **2026-11-07** contra el clúster de [`docker-compose-ka
 | Caída de broker | Simulador a **200 ev/s × 25 s = 5000 eventos** con **0 errores de envío** mientras se detenía `areasverdes-kafka-2`: líderes reasignados, ISR **1,3**; al volver, **0 particiones sub-replicadas** |
 | Consumer lag | El lag de `areas-reportes-sync` llegó a **154** durante la ráfaga y bajó a **0** |
 | Escalado | Con 2 instancias de ms-metricas (8084 y 8094) el grupo `metricas-tiempo-real` tuvo **12 miembros** y **ambas procesaron** eventos (**5786 / 223** en una segunda corrida: el reparto depende de qué particiones reciben los casos del simulador) |
+| Integración con Azure (Entra External ID) | Microservicios con `AZURE_ISSUER_URI` del tenant CIAM y `AZURE_API_CLIENT_ID` de `areas-verdes-api`; login real en el frontend con una cuenta **Admin**. Con el access token de MSAL: panel **Kafka** (clúster, verificación del contrato, tópicos y consumer groups) → **200** en ms-kafka-admin; panel **Métricas en vivo** con el stream SSE `GET /api/metricas/stream` → **200** autenticado por `Authorization: Bearer` (sin token en la URL); simulador iniciado desde la UI → **202** y métricas actualizándose en vivo; mensaje inválido desde la UI → visible en el DLT. Sin respuestas 401/403 en los logs |
 
 ### Nota para la presentación: rúbrica EP5
 
