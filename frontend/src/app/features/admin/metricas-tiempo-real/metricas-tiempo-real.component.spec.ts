@@ -74,6 +74,23 @@ describe('MetricasTiempoRealComponent', () => {
     ]);
   });
 
+  it('cuenta solo las muestras nuevas (no los reemplazos) para desplazar el gráfico', () => {
+    component.aplicar(resumen(1), 1000);
+    component.aplicar(resumen(2), 1500); // reemplaza el último punto
+    expect(component.muestras()).toBe(0);
+    component.aplicar(resumen(3), 2500);
+    component.aplicar(resumen(4), 3500);
+    expect(component.muestras()).toBe(2);
+  });
+
+  it('dibuja las barras con transform (scaleX), no con width', () => {
+    component.aplicar(resumen(1));
+    fixture.detectChanges();
+    const barra: HTMLElement = fixture.nativeElement.querySelector('.barra-fill');
+    expect(barra.style.transform).toContain('scaleX(');
+    expect(barra.style.width).toBe('');
+  });
+
   it('muestra legible el error del backend (409 simulador en ejecución, 400 validación)', () => {
     component.eventosPorSegundo = 10;
     component.iniciarSimulador();

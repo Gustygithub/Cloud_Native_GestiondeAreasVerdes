@@ -14,7 +14,7 @@
     <main id="contenido">
       <section class="hero dk" aria-labelledby="hero-titulo">
         <div class="wrap hero-grid">
-          <div class="hero-copy">
+          <div class="hero-copy" appReveal="load" [revealStagger]="0.07">
             <app-logo variant="mark" tone="light" [size]="72" />
             <span class="pill f"><app-icon name="sprout" [size]="16" /> Ciudad más verde</span>
             <h1 id="hero-titulo">Cuida tus plazas y parques.<br>Empieza reportando.</h1>
@@ -50,7 +50,7 @@
             </ul>
           </div>
 
-          <div class="hero-art" aria-hidden="true">
+          <div class="hero-art" aria-hidden="true" appReveal="load" [revealChildren]="false" [revealDelay]="0.25" [revealY]="32">
             <svg class="art-bg" viewBox="0 0 400 320" focusable="false">
               <circle cx="300" cy="80" r="70" fill="currentColor" opacity=".08" />
               <circle cx="90" cy="250" r="90" fill="currentColor" opacity=".06" />
@@ -80,7 +80,7 @@
 
       <section class="wrap block" id="como-funciona" aria-labelledby="como-titulo">
         <h2 id="como-titulo">Cómo funciona</h2>
-        <ol class="grid3 steps">
+        <ol class="grid3 steps" appReveal>
           <li class="card">
             <span class="icon-chip"><app-icon name="lock" [size]="22" /></span>
             <h3>1. Inicia sesión</h3>
@@ -101,7 +101,7 @@
 
       <section class="wrap block" aria-labelledby="benef-titulo">
         <h2 id="benef-titulo">Por qué usarla</h2>
-        <ul class="grid3 benef">
+        <ul class="grid3 benef" appReveal>
           <li>
             <app-icon name="zap" [size]="22" />
             <div><h3>Rápido y simple</h3><p>Un reporte toma menos de un minuto desde el celular.</p></div>
@@ -142,7 +142,7 @@
     </div>
 
     <h2 class="sr-only">Accesos rápidos</h2>
-    <div class="grid3">
+    <div class="grid3" appReveal="load" [revealY]="16">
       <a class="card accion" routerLink="/reportes">
         <span class="icon-chip"><app-icon name="clipboard-list" [size]="22" /></span>
         <h3>{{ auth.hasRole('Admin') ? 'Ver reportes' : 'Mis reportes' }}</h3>

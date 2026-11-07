@@ -11,6 +11,7 @@ import {
 import { mensajeErrorBackend } from '../../../core/services/mensaje-error';
 import { MetricasService } from '../../../core/services/metricas.service';
 import { IconComponent } from '../../../shared/icon/icon.component';
+import { CountUpDirective, ShiftInDirective } from '../../../shared/motion';
 
 /** Puntos que conserva el sparkline de eventos/min. */
 export const PUNTOS_SPARKLINE = 60;
@@ -31,7 +32,7 @@ const ETIQUETAS_CATEGORIA: Record<string, string> = {
 @Component({
   selector: 'app-metricas-tiempo-real',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, IconComponent],
+  imports: [CommonModule, FormsModule, RouterLink, IconComponent, CountUpDirective, ShiftInDirective],
   templateUrl: './metricas-tiempo-real.component.html',
   styleUrl: './metricas-tiempo-real.component.scss'
 })
@@ -64,6 +65,10 @@ export class MetricasTiempoRealComponent implements OnInit {
   readonly serie = computed(() => this.congelado() ?? this.historial());
 
   private ultimaMuestra = 0;
+  /** Cuenta las muestras agregadas al final de la serie (dispara el desplazamiento del gráfico). */
+  readonly muestras = signal(0);
+  /** Lo que avanza el gráfico por muestra, en unidades del viewBox de 600. */
+  readonly pasoSparkline = 600 / (PUNTOS_SPARKLINE - 1);
 
   readonly etiquetaModo = computed(() => ({
     'conectando': 'Conectando…', 'en-vivo': 'En vivo', 'polling': 'Polling (cada 2 s)', 'desconectado': 'Desconectado'
@@ -138,13 +143,16 @@ export class MetricasTiempoRealComponent implements OnInit {
   aplicar(resumen: MetricasResumen, ahora = Date.now()): void {
     this.resumen.set(resumen);
     const valor = resumen.eventosPorMinuto ?? 0;
+    let agregada = false;
     this.historial.update(h => {
       if (h.length > 0 && ahora - this.ultimaMuestra < 900) {
         return [...h.slice(0, -1), valor];
       }
       this.ultimaMuestra = ahora;
+      agregada = h.length > 0;
       return [...h, valor].slice(-PUNTOS_SPARKLINE);
     });
+    if (agregada) this.muestras.update(n => n + 1);
   }
 
   iniciarSimulador(): void {
@@ -171,6 +179,11 @@ export class MetricasTiempoRealComponent implements OnInit {
     const h = Math.floor(min / 60);
     if (h < 48) return `${h} h ${min % 60} min`;
     return `${Math.floor(h / 24)} d ${h % 24} h`;
+  }
+
+  /** Ancho de barra como transform (anima con transición CSS sin provocar layout). */
+  escalaBarra(pct: number): string {
+    return `scaleX(${Math.max(pct, 1) / 100})`;
   }
 
   cantidad(mapa: Record<string, number> | undefined, clave: string): number {

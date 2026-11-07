@@ -27,19 +27,19 @@
   <div class="stats" role="status" aria-live="polite" aria-label="Indicadores del panel">
     <div class="stat-card">
       <span class="icon-chip"><app-icon name="clipboard-list" [size]="24" /></span>
-      <div><strong>{{ totalReportes }}</strong><span>Reportes totales</span></div>
+      <div><strong [appCountUp]="totalReportes"></strong><span>Reportes totales</span></div>
     </div>
     <div class="stat-card">
       <span class="icon-chip sun"><app-icon name="clock" [size]="24" /></span>
-      <div><strong>{{ totalPendientes }}</strong><span>Pendientes</span></div>
+      <div><strong [appCountUp]="totalPendientes"></strong><span>Pendientes</span></div>
     </div>
     <div class="stat-card">
       <span class="icon-chip teal"><app-icon name="check-circle" [size]="24" /></span>
-      <div><strong>{{ totalResueltos }}</strong><span>Resueltos</span></div>
+      <div><strong [appCountUp]="totalResueltos"></strong><span>Resueltos</span></div>
     </div>
     <div class="stat-card">
       <span class="icon-chip violet"><app-icon name="wrench" [size]="24" /></span>
-      <div><strong>{{ areasEnMantenimiento }}</strong><span>Áreas en mantenimiento</span></div>
+      <div><strong [appCountUp]="areasEnMantenimiento"></strong><span>Áreas en mantenimiento</span></div>
     </div>
   </div>
 

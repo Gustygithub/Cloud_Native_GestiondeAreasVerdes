@@ -21,18 +21,18 @@
   <h2 class="sr-only">Indicadores principales</h2>
   <div class="kpis">
     <div class="card kpi"><span class="icon-chip teal"><app-icon name="activity" /></span>
-      <div><strong>{{ resumen()?.eventosPorMinuto ?? 0 }}</strong><span>Eventos / min</span></div></div>
+      <div><strong [appCountUp]="resumen()?.eventosPorMinuto" [countUpDuration]="0.5"></strong><span>Eventos / min</span></div></div>
     <div class="card kpi"><span class="icon-chip"><app-icon name="database" /></span>
-      <div><strong>{{ resumen()?.totalEventosProcesados ?? 0 }}</strong><span>Total procesados</span>
+      <div><strong [appCountUp]="resumen()?.totalEventosProcesados" [countUpDuration]="0.5"></strong><span>Total procesados</span>
         <small class="muted">{{ resumen()?.eventosReportes ?? 0 }} reportes · {{ resumen()?.eventosMantenimientos ?? 0 }} mant.</small></div></div>
     <div class="card kpi"><span class="icon-chip sun"><app-icon name="clipboard-list" /></span>
-      <div><strong>{{ cantidad(resumen()?.reportesPorEstado, 'PENDIENTE') }}</strong><span>Reportes pendientes</span></div></div>
+      <div><strong [appCountUp]="cantidad(resumen()?.reportesPorEstado, 'PENDIENTE')"></strong><span>Reportes pendientes</span></div></div>
     <div class="card kpi"><span class="icon-chip violet"><app-icon name="wrench" /></span>
-      <div><strong>{{ resumen()?.mantenimientosEnCurso ?? 0 }}</strong><span>Mantenimientos en curso</span></div></div>
+      <div><strong [appCountUp]="resumen()?.mantenimientosEnCurso"></strong><span>Mantenimientos en curso</span></div></div>
     <div class="card kpi"><span class="icon-chip"><app-icon name="clock" /></span>
       <div><strong>{{ formatoDuracion(resumen()?.tiempoPromedioResolucionSegundos) }}</strong><span>Resolución promedio</span></div></div>
     <div class="card kpi"><span class="icon-chip red"><app-icon name="skull" /></span>
-      <div><strong>{{ resumen()?.eventosDlt ?? 0 }}</strong><span>Enviados a DLT</span>
+      <div><strong [appCountUp]="resumen()?.eventosDlt"></strong><span>Enviados a DLT</span>
         <small class="muted">rechazados por metricas-tiempo-real</small></div></div>
   </div>
 
@@ -63,9 +63,11 @@
         <line x1="0" y1="10" x2="600" y2="10" class="guia" />
         <line x1="0" y1="119" x2="600" y2="119" class="eje" />
         @if (sparkline().linea) {
-          <polygon [attr.points]="sparkline().area" fill="url(#grad-eventos)" />
-          <polyline [attr.points]="sparkline().linea" class="linea" />
-          <line [attr.x1]="sparkline().x" [attr.x2]="sparkline().x" [attr.y1]="sparkline().y" y2="120" class="marca" />
+          <g [appShiftIn]="pausado() ? null : muestras()" [shiftBy]="pasoSparkline">
+            <polygon [attr.points]="sparkline().area" fill="url(#grad-eventos)" />
+            <polyline [attr.points]="sparkline().linea" class="linea" />
+            <line [attr.x1]="sparkline().x" [attr.x2]="sparkline().x" [attr.y1]="sparkline().y" y2="120" class="marca" />
+          </g>
         }
       </svg>
       <div class="x-ejes muted" aria-hidden="true"><span>hace ~60 s</span><span>ahora</span></div>
@@ -96,7 +98,7 @@
         @for (b of barrasEstado(); track b.clave) {
           <li class="barra-row">
             <span class="etq"><span class="pto" [style.background]="colorEstado(b.clave)" aria-hidden="true"></span>{{ b.label }}</span>
-            <span class="barra-track" aria-hidden="true"><span class="barra-fill" [style.background]="colorEstado(b.clave)" [style.width.%]="b.pct"></span></span>
+            <span class="barra-track" aria-hidden="true"><span class="barra-fill" [style.background]="colorEstado(b.clave)" [style.transform]="escalaBarra(b.pct)"></span></span>
             <strong>{{ b.total }} <small class="muted">({{ b.pct }}%)</small></strong>
           </li>
         }
@@ -108,7 +110,7 @@
         @for (b of barrasCategoria(); track b.clave) {
           <li class="barra-row">
             <span class="etq">{{ b.label }}</span>
-            <span class="barra-track" aria-hidden="true"><span class="barra-fill" [style.width.%]="b.pct"></span></span>
+            <span class="barra-track" aria-hidden="true"><span class="barra-fill" [style.transform]="escalaBarra(b.pct)"></span></span>
             <strong>{{ b.total }} <small class="muted">({{ b.pct }}%)</small></strong>
           </li>
         }
