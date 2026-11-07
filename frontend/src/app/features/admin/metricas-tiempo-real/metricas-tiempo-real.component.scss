@@ -43,7 +43,7 @@
 .pto { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
 .barra-track, .barra-fill { display: block; height: 12px; border-radius: 999px; }
 .barra-track { background: var(--surface-2); overflow: hidden; }
-.barra-fill { min-width: 3px; background: var(--teal); }
+.barra-fill { background: var(--teal); transform-origin: left; transition: transform var(--dur-slow) var(--ease-out); }
 
 .sim { display: flex; flex-wrap: wrap; gap: 1rem; }
 fieldset { flex: 1 1 280px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 .75rem; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: .75rem 1rem; margin: 0 0 1rem; }
