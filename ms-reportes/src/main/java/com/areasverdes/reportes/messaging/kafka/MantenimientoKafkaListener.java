@@ -19,6 +19,10 @@ import java.util.stream.Collectors;
  * {@value KafkaTopics#GRUPO_AUDITORIA}. Es delgado: valida el payload y delega en
  * AuditoriaMantenimientoService. Payload inválido → excepción NO reintentable → DLT.
  *
+ * Los eventos del simulador de ms-metricas (origen = "simulador") comparten el tópico pero no son
+ * mantenimientos reales: se descartan sin persistir y sin DLT; el listener retorna normalmente, así
+ * que el offset se confirma igual que con un evento procesado.
+ *
  * No toca el estado de los reportes: eso lo sigue haciendo el consumidor RabbitMQ
  * (MantenimientoEventListener). Aquí solo se lleva un registro de auditoría independiente.
  */
@@ -45,6 +49,12 @@ public class MantenimientoKafkaListener {
             if (evento == null) {
                 throw new IllegalArgumentException("Payload nulo en " + record.topic() + "-" + record.partition()
                         + "@" + record.offset());
+            }
+            if (evento.esSimulado()) {
+                log.info("[Kafka] {} ignora evento simulado eventId={} ({} área {}, partición {} offset {})",
+                        KafkaTopics.GRUPO_AUDITORIA, evento.eventId(), evento.tipo(), evento.areaVerdeId(),
+                        record.partition(), record.offset());
+                return;
             }
             Set<ConstraintViolation<MantenimientoKafkaEvent>> violaciones = validator.validate(evento);
             if (!violaciones.isEmpty()) {

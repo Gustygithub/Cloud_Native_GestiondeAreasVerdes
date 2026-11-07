@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -76,7 +77,41 @@ class EstadisticaAreaServiceTest {
 
         assertThat(r).isEqualTo(Resultado.AREA_INEXISTENTE);
         verify(estadisticaAreaRepository, never()).save(any());
-        // Queda registrado: una reentrega se ignora como duplicado (sin repetir el WARN).
+        // No deja fila de idempotencia: evento_procesado no se llena con áreas que no existen.
+        verify(eventoProcesadoRepository, never()).save(any());
+    }
+
+    @Test
+    void eventoDelSimuladorSeIgnoraSinTocarLaBd() {
+        ReporteKafkaEvent simulado = new ReporteKafkaEvent("sim-1", ReporteKafkaEvent.REPORTE_CREADO,
+                Instant.parse("2026-11-01T10:00:00Z"), 1, "simulador", 77L, 9001L, "Área simulada", "PODA",
+                null, "PENDIENTE");
+
+        Resultado r = service.procesar(simulado);
+
+        assertThat(r).isEqualTo(Resultado.IGNORADO_SIMULADOR);
+        verifyNoInteractions(eventoProcesadoRepository, areaVerdeRepository, estadisticaAreaRepository);
+    }
+
+    @Test
+    void origenSimuladorSeReconoceSinImportarMayusculasNiEspacios() {
+        ReporteKafkaEvent simulado = new ReporteKafkaEvent("sim-2", ReporteKafkaEvent.REPORTE_ESTADO_CAMBIADO,
+                Instant.parse("2026-11-01T10:00:00Z"), 1, " Simulador ", 77L, 1L, "Plaza", "PODA",
+                "EN_MANTENIMIENTO", "RESUELTO");
+
+        assertThat(service.procesar(simulado)).isEqualTo(Resultado.IGNORADO_SIMULADOR);
+        verifyNoInteractions(eventoProcesadoRepository, areaVerdeRepository, estadisticaAreaRepository);
+    }
+
+    @Test
+    void origenNuloNoSeConsideraSimulador() {
+        ReporteKafkaEvent sinOrigen = new ReporteKafkaEvent("e-7", ReporteKafkaEvent.REPORTE_CREADO,
+                Instant.parse("2026-11-01T10:00:00Z"), 1, null, 99L, 1L, "Plaza", "PODA", null, "PENDIENTE");
+        when(eventoProcesadoRepository.existsById("e-7")).thenReturn(false);
+        when(areaVerdeRepository.existsById(1L)).thenReturn(true);
+        when(estadisticaAreaRepository.findById(1L)).thenReturn(Optional.empty());
+
+        assertThat(service.procesar(sinOrigen)).isEqualTo(Resultado.APLICADO);
         verify(eventoProcesadoRepository).save(any(EventoProcesado.class));
     }
 

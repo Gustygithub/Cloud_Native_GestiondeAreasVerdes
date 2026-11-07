@@ -14,6 +14,8 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterEach;
@@ -108,12 +110,34 @@ class KafkaStreamingIntegrationTest {
     }
 
     private String eventoReporte(String eventId, String tipo, long areaId, String anterior, String nuevo) {
+        return eventoReporte(eventId, "ms-reportes", tipo, areaId, anterior, nuevo);
+    }
+
+    private String eventoReporte(String eventId, String origen, String tipo, long areaId, String anterior, String nuevo) {
         return """
-                {"eventId":"%s","tipo":"%s","occurredAt":"%s","schemaVersion":1,"origen":"ms-reportes",
+                {"eventId":"%s","tipo":"%s","occurredAt":"%s","schemaVersion":1,"origen":"%s",
                  "reporteId":501,"areaVerdeId":%d,"areaNombre":"Parque Bicentenario","categoria":"PODA",
                  "estadoAnterior":%s,"estadoNuevo":"%s","campoFuturo":"se ignora"}
-                """.formatted(eventId, tipo, Instant.now(), areaId,
+                """.formatted(eventId, tipo, Instant.now(), origen, areaId,
                 anterior == null ? "null" : "\"" + anterior + "\"", nuevo);
+    }
+
+    /** Espera a que el grupo areas-reportes-sync confirme el offset del registro (ack RECORD). */
+    private void esperarOffsetConfirmado(RecordMetadata metadata) {
+        await().atMost(ESPERA).untilAsserted(() -> {
+            OffsetAndMetadata confirmado = KafkaTestUtils.getCurrentOffset(broker.getBrokersAsString(),
+                    KafkaTopics.GRUPO_REPORTES_SYNC, metadata.topic(), metadata.partition());
+            assertThat(confirmado).isNotNull();
+            assertThat(confirmado.offset()).isGreaterThan(metadata.offset());
+        });
+    }
+
+    private void assertSinMensajesEnDlt(Consumer<String, String> dlt, String eventId) {
+        List<ConsumerRecord<String, String>> enDlt = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            KafkaTestUtils.getRecords(dlt, Duration.ofMillis(500)).forEach(enDlt::add);
+        }
+        assertThat(enDlt).noneMatch(r -> r.value().contains(eventId));
     }
 
     @Test
@@ -138,13 +162,39 @@ class KafkaStreamingIntegrationTest {
     }
 
     @Test
-    void eventoDeAreaInexistenteSeConfirmaSinEstadisticaNiDlt() throws Exception {
+    void eventoDeAreaInexistenteSeConfirmaSinEstadisticaNiIdempotenciaNiDlt() throws Exception {
+        Consumer<String, String> dlt = consumidorDe(KafkaTopics.REPORTES_EVENTOS_DLT);
         String eventId = UUID.randomUUID().toString();
-        productor.send(new ProducerRecord<>(KafkaTopics.REPORTES_EVENTOS, "9999",
+        RecordMetadata metadata = productor.send(new ProducerRecord<>(KafkaTopics.REPORTES_EVENTOS, "9999",
                 eventoReporte(eventId, ReporteKafkaEvent.REPORTE_CREADO, 9999, null, "PENDIENTE"))).get();
 
-        await().atMost(ESPERA).until(() -> eventoProcesadoRepository.existsById(eventId));
+        esperarOffsetConfirmado(metadata);
         assertThat(estadisticaAreaRepository.findById(9999L)).isEmpty();
+        assertThat(eventoProcesadoRepository.existsById(eventId)).isFalse();
+        assertSinMensajesEnDlt(dlt, eventId);
+    }
+
+    @Test
+    void eventoDelSimuladorSeIgnoraAntesDeRegistrarIdempotencia() throws Exception {
+        Consumer<String, String> dlt = consumidorDe(KafkaTopics.REPORTES_EVENTOS_DLT);
+        String eventId = UUID.randomUUID().toString();
+        // Área 1 existe: aun así el evento del simulador no debe tocar la estadística ni evento_procesado.
+        long recibidosAntes = estadisticaAreaRepository.findById(1L)
+                .map(EstadisticaArea::getReportesRecibidosTotal).orElse(0L);
+        RecordMetadata simulado = productor.send(new ProducerRecord<>(KafkaTopics.REPORTES_EVENTOS, "9001",
+                eventoReporte(eventId, "simulador", ReporteKafkaEvent.REPORTE_CREADO, 9001, null, "PENDIENTE"))).get();
+        String eventIdArea1 = UUID.randomUUID().toString();
+        RecordMetadata simuladoArea1 = productor.send(new ProducerRecord<>(KafkaTopics.REPORTES_EVENTOS, "1",
+                eventoReporte(eventIdArea1, "simulador", ReporteKafkaEvent.REPORTE_CREADO, 1, null, "PENDIENTE"))).get();
+
+        esperarOffsetConfirmado(simulado);
+        esperarOffsetConfirmado(simuladoArea1);
+        assertThat(eventoProcesadoRepository.existsById(eventId)).isFalse();
+        assertThat(eventoProcesadoRepository.existsById(eventIdArea1)).isFalse();
+        assertThat(estadisticaAreaRepository.findById(9001L)).isEmpty();
+        assertThat(estadisticaAreaRepository.findById(1L).map(EstadisticaArea::getReportesRecibidosTotal).orElse(0L))
+                .isEqualTo(recibidosAntes);
+        assertSinMensajesEnDlt(dlt, eventId);
     }
 
     @Test

@@ -32,7 +32,10 @@ import java.util.stream.Collectors;
 public class EstadisticaAreaService {
 
     /** Qué pasó con un evento. */
-    public enum Resultado { APLICADO, DUPLICADO, AREA_INEXISTENTE, SIN_CAMBIOS }
+    public enum Resultado { APLICADO, DUPLICADO, AREA_INEXISTENTE, SIN_CAMBIOS, IGNORADO_SIMULADOR }
+
+    /** Origen de los eventos sintéticos que publica el simulador de ms-metricas (áreas 9001-9005). */
+    public static final String ORIGEN_SIMULADOR = "simulador";
 
     private final EstadisticaAreaRepository estadisticaAreaRepository;
     private final EventoProcesadoRepository eventoProcesadoRepository;
@@ -48,11 +51,19 @@ public class EstadisticaAreaService {
 
     /**
      * Aplica un evento ya validado. Un tipo de evento desconocido lanza IllegalArgumentException
-     * (no reintentable → DLT). Un área que no existe en ms-areas (p.ej. del simulador) se confirma
-     * sin estadística: reintentar no lo arreglaría y no es un mensaje corrupto.
+     * (no reintentable → DLT).
+     *
+     * Los eventos del simulador de ms-metricas (origen "simulador") se ignoran ANTES de tocar la
+     * BD: no son reportes reales y no deben dejar fila en evento_procesado. Un área que no existe
+     * en ms-areas se confirma sin estadística y tampoco deja fila de idempotencia: reintentar no
+     * lo arreglaría, no es un mensaje corrupto y una reentrega vuelve a dar AREA_INEXISTENTE sin
+     * efecto alguno. En ambos casos el offset se confirma (sin DLT).
      */
     @Transactional
     public Resultado procesar(ReporteKafkaEvent evento) {
+        if (esDelSimulador(evento)) {
+            return Resultado.IGNORADO_SIMULADOR;
+        }
         if (eventoProcesadoRepository.existsById(evento.eventId())) {
             return Resultado.DUPLICADO;
         }
@@ -61,12 +72,12 @@ public class EstadisticaAreaService {
             throw new IllegalArgumentException("Tipo de evento de reporte no soportado: " + evento.tipo());
         }
 
-        Instant ahora = Instant.now();
-        eventoProcesadoRepository.save(new EventoProcesado(evento.eventId(), KafkaTopics.GRUPO_REPORTES_SYNC, ahora));
-
         if (!areaVerdeRepository.existsById(evento.areaVerdeId())) {
             return Resultado.AREA_INEXISTENTE;
         }
+
+        Instant ahora = Instant.now();
+        eventoProcesadoRepository.save(new EventoProcesado(evento.eventId(), KafkaTopics.GRUPO_REPORTES_SYNC, ahora));
 
         EstadisticaArea estadistica = estadisticaAreaRepository.findById(evento.areaVerdeId())
                 .orElseGet(() -> new EstadisticaArea(evento.areaVerdeId()));
@@ -83,6 +94,10 @@ public class EstadisticaAreaService {
         estadistica.marcarEvento(evento.eventId(), ahora);
         estadisticaAreaRepository.save(estadistica);
         return cambio ? Resultado.APLICADO : Resultado.SIN_CAMBIOS;
+    }
+
+    static boolean esDelSimulador(ReporteKafkaEvent evento) {
+        return evento.origen() != null && ORIGEN_SIMULADOR.equalsIgnoreCase(evento.origen().trim());
     }
 
     @Transactional(readOnly = true)

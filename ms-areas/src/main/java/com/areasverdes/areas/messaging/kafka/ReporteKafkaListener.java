@@ -60,8 +60,10 @@ public class ReporteKafkaListener {
                         evento.tipo(), evento.reporteId(), evento.areaVerdeId());
                 case DUPLICADO -> log.info("[KAFKA] Evento duplicado ignorado (eventId {})", evento.eventId());
                 case AREA_INEXISTENTE -> log.warn("[KAFKA] El área #{} no existe en ms-areas (origen {}): "
-                        + "se confirma el evento {} sin estadística", evento.areaVerdeId(), evento.origen(), evento.eventId());
+                        + "se confirma el evento {} sin estadística ni registro de idempotencia", evento.areaVerdeId(), evento.origen(), evento.eventId());
                 case SIN_CAMBIOS -> log.debug("[KAFKA] Evento {} sin efecto en la estadística", evento.eventId());
+                case IGNORADO_SIMULADOR -> log.debug("[KAFKA] Evento {} del simulador (área #{}) ignorado: "
+                        + "se confirma sin estadística ni registro de idempotencia", evento.eventId(), evento.areaVerdeId());
             }
         } finally {
             MDC.remove("kafkaTopic");

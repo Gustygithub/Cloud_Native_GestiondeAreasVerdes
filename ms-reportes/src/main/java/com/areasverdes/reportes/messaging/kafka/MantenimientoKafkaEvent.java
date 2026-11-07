@@ -22,6 +22,8 @@ import java.util.List;
  * de hasta 19 dígitos más la coma), para que nada fuera de contrato llegue a la base de datos.
  *
  * @param tipo MANTENIMIENTO_PROGRAMADO, MANTENIMIENTO_INICIADO o MANTENIMIENTO_COMPLETADO
+ * @param origen servicio que publicó el evento; {@value #ORIGEN_SIMULADOR} identifica los eventos
+ *               sintéticos del simulador de ms-metricas (áreas 9001 a 9005), que no se auditan
  */
 public record MantenimientoKafkaEvent(
         @NotBlank @Size(max = 64) String eventId,
@@ -41,4 +43,11 @@ public record MantenimientoKafkaEvent(
             "MANTENIMIENTO_PROGRAMADO|MANTENIMIENTO_INICIADO|MANTENIMIENTO_COMPLETADO";
     public static final int SCHEMA_VERSION = 1;
     public static final int MAX_REPORTE_IDS = 100;
+    /** Origen de los eventos sintéticos que publica el simulador de ms-metricas. */
+    public static final String ORIGEN_SIMULADOR = "simulador";
+
+    /** true si el evento lo generó el simulador de ms-metricas (no es un mantenimiento real). */
+    public boolean esSimulado() {
+        return origen != null && ORIGEN_SIMULADOR.equalsIgnoreCase(origen.trim());
+    }
 }

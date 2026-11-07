@@ -13,8 +13,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterEach;
@@ -187,6 +191,46 @@ class KafkaMensajeriaIntegracionTest {
                 .contains("schemaVersion");
         assertThat(auditoriaRepository.existsByEventId(eventIdTipo)).isFalse();
         assertThat(auditoriaRepository.existsByEventId(eventIdVersion)).isFalse();
+    }
+
+    @Test
+    void eventosDelSimuladorSeIgnoranSinAuditarSinDltYConOffsetConfirmado() throws Exception {
+        String eventIdSimulado = UUID.randomUUID().toString();
+        String eventIdReal = UUID.randomUUID().toString();
+        String simulado = mantenimientoJson(eventIdSimulado, "901")
+                .replace("\"origen\":\"ms-areas\"", "\"origen\":\"simulador\"")
+                .replace("\"areaVerdeId\":3", "\"areaVerdeId\":9003");
+        // Misma partición: cuando el evento real queda auditado, el simulado ya se procesó antes.
+        var meta = productorJson.send(new ProducerRecord<>(KafkaTopics.MANTENIMIENTOS_EVENTOS, 0, "9003", simulado))
+                .get().getRecordMetadata();
+        var metaReal = productorJson.send(new ProducerRecord<>(KafkaTopics.MANTENIMIENTOS_EVENTOS, 0, "3",
+                mantenimientoJson(eventIdReal, "902"))).get().getRecordMetadata();
+        assertThat(metaReal.offset()).isGreaterThan(meta.offset());
+
+        await().atMost(ESPERA).until(() -> auditoriaRepository.existsByEventId(eventIdReal));
+        assertThat(auditoriaRepository.existsByEventId(eventIdSimulado)).isFalse();
+
+        // Offset confirmado por el grupo de auditoría más allá del evento simulado.
+        TopicPartition tp = new TopicPartition(KafkaTopics.MANTENIMIENTOS_EVENTOS, 0);
+        try (AdminClient admin = AdminClient.create(Map.of(
+                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, broker.getBrokersAsString()))) {
+            await().atMost(ESPERA).until(() -> {
+                OffsetAndMetadata confirmado = admin.listConsumerGroupOffsets(KafkaTopics.GRUPO_AUDITORIA)
+                        .partitionsToOffsetAndMetadata().get().get(tp);
+                return confirmado != null && confirmado.offset() > meta.offset();
+            });
+        }
+
+        // Nada del simulador llegó al DLT.
+        List<ConsumerRecord<String, String>> enDlt = new ArrayList<>();
+        try (Consumer<String, String> consumer = consumidor("test-dlt-simulador-" + UUID.randomUUID(),
+                KafkaTopics.MANTENIMIENTOS_EVENTOS_DLT)) {
+            long hasta = System.currentTimeMillis() + 3000;
+            while (System.currentTimeMillis() < hasta) {
+                consumer.poll(Duration.ofMillis(500)).forEach(enDlt::add);
+            }
+        }
+        assertThat(buscar(enDlt, eventIdSimulado)).isEmpty();
     }
 
     @Test

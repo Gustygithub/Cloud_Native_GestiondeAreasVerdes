@@ -106,17 +106,20 @@ public class KafkaConfig implements DisposableBean {
                         .config(TopicConfig.MIN_CLEANABLE_DIRTY_RATIO_CONFIG, "0.1")
                         .config(TopicConfig.SEGMENT_MS_CONFIG, "3600000")
                         .config(TopicConfig.DELETE_RETENTION_MS_CONFIG, "86400000")
+                        .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, isr)
                         .build(),
                 // DLT con las mismas particiones que el origen: el recoverer conserva la partición.
                 TopicBuilder.name(KafkaTopics.REPORTES_EVENTOS_DLT)
                         .partitions(KafkaTopics.PARTICIONES_REPORTES).replicas(replicas)
                         .config(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE)
                         .config(TopicConfig.RETENTION_MS_CONFIG, RETENCION_14_DIAS)
+                        .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, isr)
                         .build(),
                 TopicBuilder.name(KafkaTopics.MANTENIMIENTOS_EVENTOS_DLT)
                         .partitions(KafkaTopics.PARTICIONES_MANTENIMIENTOS).replicas(replicas)
                         .config(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_DELETE)
                         .config(TopicConfig.RETENTION_MS_CONFIG, RETENCION_14_DIAS)
+                        .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, isr)
                         .build());
     }
 
