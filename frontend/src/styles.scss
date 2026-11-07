@@ -77,9 +77,13 @@
   --gradient-soft: linear-gradient(150deg, var(--green-500) 0%, var(--green-700) 100%);
   --gradient-hero: radial-gradient(120% 120% at 0% 0%, #1f7a43 0%, var(--green-900) 55%, var(--green-950) 100%);
 
+  /* Movimiento: la salida es más rápida que la entrada (--ease-in / --dur-fast). */
   --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-in: cubic-bezier(.4, 0, 1, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
   --dur-fast: 150ms;
   --dur: 220ms;
+  --dur-slow: 320ms;
 
   --font-body: 'Atkinson Hyperlegible', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-head: 'Lexend', 'Atkinson Hyperlegible', system-ui, sans-serif;
@@ -139,7 +143,8 @@ app-icon { display: inline-flex; flex-shrink: 0; line-height: 0; }
   white-space: nowrap;
 }
 .btn:hover { text-decoration: none; }
-.btn:active { transform: translateY(1px); }
+.btn-primary:not(:disabled):hover, .btn-lime:not(:disabled):hover, .btn-danger:not(:disabled):hover { transform: translateY(-1px); }
+.btn:not(:disabled):active { transform: translateY(1px) scale(.98); transition-duration: 60ms; }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
 
 .btn-primary {
@@ -260,6 +265,8 @@ textarea { resize: vertical; min-height: 96px; }
   border-radius: 999px;
   text-transform: capitalize;
   white-space: nowrap;
+  /* Cambio de estado: el color cambia suave en vez de saltar (solo pintura, sin layout). */
+  transition: color var(--dur) ease, background-color var(--dur) ease;
 }
 .badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .badge-pendiente { color: var(--st-pendiente); background: var(--st-pendiente-bg); }
@@ -319,6 +326,7 @@ table.data code, code.mono {
   font-weight: 600;
   font-size: .95rem;
   margin-bottom: 1.25rem;
+  animation: aparecer var(--dur) var(--ease-out) both;
 }
 .alert-ok { background: var(--st-resuelto-bg); color: var(--st-resuelto); border-color: var(--green-200); }
 .alert-info { background: var(--st-info-bg); color: var(--st-info); border-color: #99f6e4; }
@@ -339,6 +347,30 @@ table.data code, code.mono {
   70% { box-shadow: 0 0 0 8px rgba(22, 163, 74, 0); }
   100% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0); }
 }
+
+/* ---------- Movimiento (ver shared/motion y MASTER.md § Movimiento) ---------- */
+/* Feedback: alertas y mensajes aparecen con un fundido corto desde arriba. */
+@keyframes aparecer { from { opacity: 0; transform: translateY(-4px); } }
+
+/* appReveal: oculto solo mientras carga GSAP; con reduced-motion nunca se oculta. */
+@media (prefers-reduced-motion: no-preference) {
+  .reveal-pending { opacity: 0; }
+}
+/* appCountUp: dígitos de ancho fijo para que el conteo no mueva el layout. */
+[appCountUp], .count-up-num { font-variant-numeric: tabular-nums; }
+
+/* Transiciones de ruta (View Transitions API, withViewTransitions()).
+   El menú y la barra superior quedan quietos; solo cambia el contenido. */
+.shell .sidebar { view-transition-name: menu-lateral; }
+.shell .topbar { view-transition-name: barra-superior; }
+.shell main.content { view-transition-name: contenido; }
+::view-transition-old(root) { animation: vt-salida var(--dur-fast) var(--ease-in) both; }
+::view-transition-new(root) { animation: vt-entrada var(--dur) var(--ease-out) both; }
+::view-transition-group(contenido) { animation: none; }
+::view-transition-old(contenido) { animation: vt-salida var(--dur-fast) var(--ease-in) both; }
+::view-transition-new(contenido) { animation: vt-entrada var(--dur-slow) var(--ease-out) 60ms both; }
+@keyframes vt-salida { to { opacity: 0; transform: translateY(-6px); } }
+@keyframes vt-entrada { from { opacity: 0; transform: translateY(10px); } }
 
 /* ---------- Accesibilidad (estilo "Accessible & Ethical") ---------- */
 .sr-only {
@@ -370,5 +402,8 @@ button:not(:disabled), [role="button"], a, label.check-item, summary {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
+    animation: none !important;
   }
 }

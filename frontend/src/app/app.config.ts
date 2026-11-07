@@ -1,5 +1,5 @@
 import { APP_INITIALIZER, ApplicationConfig, provideZoneChangeDetection } from '@angular/core';
-import { provideRouter } from '@angular/router';
+import { provideRouter, withViewTransitions } from '@angular/router';
 import { HTTP_INTERCEPTORS, provideHttpClient, withFetch, withInterceptorsFromDi } from '@angular/common/http';
 import {
   MSAL_GUARD_CONFIG,
@@ -48,7 +48,9 @@ export function initializeMsal(instance: IPublicClientApplication) {
 export const appConfig: ApplicationConfig = {
   providers: [
     provideZoneChangeDetection({ eventCoalescing: true }),
-    provideRouter(routes),
+    // Transición entre rutas con la View Transitions API nativa (estilos en styles.scss).
+    // Los navegadores sin soporte simplemente cambian de vista sin animar.
+    provideRouter(routes, withViewTransitions({ skipInitialTransition: true })),
     // withFetch(): el backend fetch entrega el cuerpo por partes (partialText), lo que
     // permite leer el stream SSE de ms-metricas con HttpClient y el MsalInterceptor.
     provideHttpClient(withFetch(), withInterceptorsFromDi()),
