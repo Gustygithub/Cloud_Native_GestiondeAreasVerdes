@@ -1,6 +1,7 @@
 :host { display: block; }
 
-.page-head { margin-bottom: 1.5rem; }
+.page-head { margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.accesos { display: flex; gap: .6rem; flex-wrap: wrap; }
 .page-head h1 { font-size: 1.8rem; margin: 0 0 .2rem; }
 .page-head .muted { margin: 0; }
 

@@ -1,0 +1,235 @@
+<section class="kafka">
+  <header class="page-head">
+    <div>
+      <a routerLink="/admin" class="volver">← Panel Admin</a>
+      <h1>Kafka</h1>
+      <p class="muted">Clúster, tópicos y consumer groups del streaming (complementa la mensajería RabbitMQ).</p>
+    </div>
+    <div class="acciones">
+      <label class="switch" [class.on]="autoActualizar" title="Refresca offsets y lag cada 5 s">
+        <input type="checkbox" [(ngModel)]="autoActualizar" />
+        <span class="pista"><span class="perilla"></span></span>
+        <span>Auto-actualizar</span>
+      </label>
+      <button class="btn btn-ghost btn-sm" (click)="actualizar()" [disabled]="cargando">{{ cargando ? 'Actualizando…' : 'Actualizar' }}</button>
+    </div>
+  </header>
+
+  @if (error) { <div class="alert" role="alert">⚠️ {{ error }}</div> }
+  @if (info) { <div class="aviso" role="status">ℹ️ {{ info }}</div> }
+
+  <!-- ===== Clúster ===== -->
+  <div class="card">
+    <h2 class="card-title">🖧 Clúster</h2>
+    @if (errorCluster) {
+      <div class="alert">🔌 {{ errorCluster }}</div>
+    } @else if (cluster) {
+      <p class="muted">ID <code>{{ cluster.clusterId }}</code> · {{ cluster.cantidadBrokers }} brokers · controlador {{ controladorId ?? '—' }}</p>
+      <div class="brokers">
+        @for (b of cluster.brokers; track b.id) {
+          <div class="broker" [class.controlador]="b.id === controladorId">
+            <strong>Broker {{ b.id }}</strong><span>{{ b.host }}:{{ b.port }}</span>
+            @if (b.id === controladorId) { <span class="badge badge-programado">Controlador</span> }
+          </div>
+        }
+      </div>
+    } @else {
+      <p class="loading">Cargando…</p>
+    }
+  </div>
+
+  <div class="columnas">
+    <!-- ===== Tópicos ===== -->
+    <div class="card">
+      <div class="cabecera">
+        <h2 class="card-title">🧵 Tópicos</h2>
+        <label class="check"><input type="checkbox" [(ngModel)]="mostrarInternos" /> Mostrar internos</label>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Nombre</th><th>Particiones</th><th>RF</th><th></th></tr></thead>
+          <tbody>
+            @for (t of topicosVisibles; track t.nombre) {
+              <tr [class.sel]="topico?.nombre === t.nombre">
+                <td><code>{{ t.nombre }}</code>@if (t.protegido && !t.interno) { <span class="muted" title="Tópico del contrato: no se puede eliminar"> 🔒</span> }</td>
+                <td>{{ t.particiones }}</td>
+                <td>{{ t.factorReplicacion }}</td>
+                <td><button class="btn btn-ghost btn-sm" (click)="seleccionarTopico(t.nombre)" [attr.aria-label]="'Ver ' + t.nombre">Ver</button></td>
+              </tr>
+            } @empty {
+              <tr><td class="empty" colspan="4">Sin tópicos.</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <form class="sub-form" (ngSubmit)="crearTopico()">
+        <h3>Crear tópico</h3>
+        <label class="field"><span>Nombre</span><input name="nombre" [(ngModel)]="nuevoNombre" required placeholder="areasverdes.ejemplo" /></label>
+        <div class="grid">
+          <label class="field"><span>Particiones</span><input type="number" min="1" name="part" [(ngModel)]="nuevoParticiones" /></label>
+          <label class="field"><span>Replicación</span><input type="number" min="1" name="rf" [(ngModel)]="nuevoRf" /></label>
+          <label class="field"><span>retention.ms</span><input name="ret" [(ngModel)]="nuevoRetention" placeholder="por defecto" /></label>
+          <label class="field"><span>cleanup.policy</span>
+            <select name="cp" [(ngModel)]="nuevoCleanup">@for (p of politicas; track p) { <option [value]="p">{{ p }}</option> }</select>
+          </label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm" [disabled]="procesando">Crear tópico</button>
+      </form>
+    </div>
+
+    <!-- ===== Consumer groups ===== -->
+    <div class="card">
+      <h2 class="card-title">👥 Consumer groups</h2>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Grupo</th><th>Estado</th><th>Miembros</th><th>Lag</th><th></th></tr></thead>
+          <tbody>
+            @for (g of grupos; track g.groupId) {
+              <tr [class.sel]="grupo?.groupId === g.groupId">
+                <td><code>{{ g.groupId }}</code></td>
+                <td><span class="badge" [ngClass]="claseEstado(g.estado)">{{ g.estado }}</span></td>
+                <td>{{ g.miembros }}</td>
+                <td><strong [class.lag]="g.lagTotal > 0">{{ g.lagTotal }}</strong></td>
+                <td><button class="btn btn-ghost btn-sm" (click)="seleccionarGrupo(g.groupId)" [attr.aria-label]="'Ver ' + g.groupId">Ver</button></td>
+              </tr>
+            } @empty {
+              <tr><td class="empty" colspan="5">Sin consumer groups.</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Detalle de tópico ===== -->
+  @if (topico) {
+    <div class="card">
+      <div class="cabecera">
+        <h2 class="card-title">🔎 <code>{{ topico.nombre }}</code></h2>
+        <span class="muted">{{ topico.particiones }} particiones · RF {{ topico.factorReplicacion }} · {{ topico.mensajesTotales }} mensajes</span>
+        <button class="btn btn-outline btn-sm" (click)="cerrarTopico()">Cerrar</button>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Partición</th><th>Líder</th><th>Réplicas</th><th>ISR</th><th>Offset inicio</th><th>Offset fin</th><th>Mensajes</th></tr></thead>
+          <tbody>
+            @for (p of topico.detalleParticiones; track p.particion) {
+              <tr [class.fila-alerta]="isrIncompleto(p)">
+                <td>{{ p.particion }}</td>
+                <td>{{ p.lider ?? 'sin líder' }}</td>
+                <td>{{ p.replicas.join(', ') }}</td>
+                <td>{{ p.isr.join(', ') }}@if (isrIncompleto(p)) { <span class="muted"> (sub-replicada)</span> }</td>
+                <td>{{ p.offsetInicio }}</td>
+                <td>{{ p.offsetFin }}</td>
+                <td>{{ mensajesParticion(p) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <div class="columnas sub-form">
+        <div>
+          <h3>Configuración</h3>
+          <dl class="configs">
+            @for (c of configsOrdenadas(topico.configs); track c.nombre) {
+              <dt>{{ c.nombre }}</dt>
+              <dd>{{ c.sensible ? '••••••' : (c.valor ?? '—') }}@if (c.porDefecto) { <span class="muted"> (por defecto)</span> }</dd>
+            }
+          </dl>
+        </div>
+        <div>
+          <form (ngSubmit)="guardarConfigs()">
+            <h3>Editar</h3>
+            <label class="field"><span>retention.ms</span><input name="retention" [(ngModel)]="retentionMs" /></label>
+            <label class="field"><span>cleanup.policy</span>
+              <select name="cleanup" [(ngModel)]="cleanupPolicy">@for (p of politicas; track p) { <option [value]="p">{{ p }}</option> }</select>
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm" [disabled]="procesando || topico.interno">Guardar configuración</button>
+          </form>
+          <form class="fila" (ngSubmit)="aumentarParticiones()">
+            <label class="field"><span>Particiones</span><input type="number" name="np" [min]="topico.particiones + 1" [(ngModel)]="nuevasParticiones" /></label>
+            <button type="submit" class="btn btn-ghost btn-sm" [disabled]="procesando || topico.interno">Aumentar</button>
+          </form>
+          <button class="btn btn-outline btn-sm btn-peligro" (click)="eliminarTopico()" [disabled]="procesando || topico.interno || topico.protegido"
+            [title]="topico.protegido ? 'Tópico del contrato de la plataforma: no se puede eliminar' : ''">Eliminar tópico</button>
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- ===== Detalle de consumer group ===== -->
+  @if (grupo) {
+    <div class="card">
+      <div class="cabecera">
+        <h2 class="card-title">🔎 <code>{{ grupo.groupId }}</code>
+          <span class="badge" [ngClass]="claseEstado(grupo.estado)">{{ grupo.estado }}</span></h2>
+        <button class="btn btn-outline btn-sm" (click)="cerrarGrupo()">Cerrar</button>
+      </div>
+      <p class="muted">Lag total <strong>{{ grupo.lagTotal }}</strong> · {{ grupo.miembros.length }} miembros
+        · coordinador {{ grupo.coordinador ?? '—' }} · asignación {{ grupo.estrategiaAsignacion ?? '—' }}</p>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Tópico</th><th>Partición</th><th>Offset comprometido</th><th>Log-end offset</th><th>Lag</th><th>Consumidor</th></tr></thead>
+          <tbody>
+            @for (o of grupo.offsets; track o.topico + '-' + o.particion) {
+              <tr>
+                <td><code>{{ o.topico }}</code></td>
+                <td>{{ o.particion }}</td>
+                <td>{{ o.offsetComprometido < 0 ? '—' : o.offsetComprometido }}</td>
+                <td>{{ o.logEndOffset < 0 ? '—' : o.logEndOffset }}</td>
+                <td><strong [class.lag]="o.lag > 0">{{ o.lag }}</strong></td>
+                <td class="muted">{{ consumidorDe(o) ?? 'sin asignar' }}</td>
+              </tr>
+            } @empty {
+              <tr><td class="empty" colspan="6">El grupo no tiene offsets confirmados.</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      @if (grupo.miembros.length) {
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>Miembro (clientId)</th><th>Host</th><th>Particiones asignadas</th></tr></thead>
+            <tbody>
+              @for (m of grupo.miembros; track m.memberId) {
+                <tr>
+                  <td><code>{{ m.clientId }}</code></td>
+                  <td class="muted">{{ m.host }}</td>
+                  <td>{{ asignacionesTexto(m.asignaciones) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+
+      <form class="sub-form" (ngSubmit)="resetearOffsets()">
+        <h3>Resetear offsets</h3>
+        @if (grupoActivo) {
+          <p class="muted">Kafka solo permite resetear con el grupo vacío: detén primero sus consumidores.</p>
+        }
+        <div class="grid">
+          <label class="field"><span>Tópico</span>
+            <select name="rt" [(ngModel)]="resetTopico">@for (t of topicosDelGrupo; track t) { <option [value]="t">{{ t }}</option> }</select>
+          </label>
+          <label class="field"><span>Estrategia</span>
+            <select name="re" [(ngModel)]="resetEstrategia">@for (e of estrategias; track e.valor) { <option [value]="e.valor">{{ e.label }}</option> }</select>
+          </label>
+          @if (resetEstrategia === 'OFFSET') {
+            <label class="field"><span>Offset</span><input type="number" min="0" name="rv" [(ngModel)]="resetValor" /></label>
+          }
+          @if (resetEstrategia === 'TIMESTAMP') {
+            <label class="field"><span>Fecha y hora</span><input type="datetime-local" name="rf" [(ngModel)]="resetFecha" /></label>
+          }
+        </div>
+        <div class="acciones">
+          <button type="submit" class="btn btn-primary btn-sm" [disabled]="procesando || !resetTopico">Resetear offsets</button>
+          <button type="button" class="btn btn-outline btn-sm btn-peligro" (click)="eliminarGrupo()" [disabled]="procesando">Eliminar grupo</button>
+        </div>
+      </form>
+    </div>
+  }
+</section>
