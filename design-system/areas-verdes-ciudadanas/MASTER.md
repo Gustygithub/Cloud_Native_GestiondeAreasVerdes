@@ -62,6 +62,22 @@ resuelto `#166534/#dcfce7`, error `#b91c1c/#fee2e2`, info `#0f766e/#ccfbf1`.
 - Estados de carga/errores anunciados con `role="status"` / `role="alert"`.
 - Responsive probado en 375, 768, 1024 y 1440px, sin scroll horizontal.
 
+## Movimiento
+
+El movimiento comunica (entrada, cambio de dato, feedback); no decora. Nada en bucle salvo `.live-dot`.
+
+- Tokens: `--dur-fast` 150ms (salidas, press), `--dur` 220ms, `--dur-slow` 320ms (entradas);
+  `--ease-out` para entrar, `--ease-in` para salir, `--ease-spring` para un rebote leve. La salida es más rápida que la entrada.
+- Solo `transform` y `opacity` (los colores de `.badge` hacen transición de pintura, sin layout).
+- Rutas: View Transitions API (`withViewTransitions()`); menú y barra superior quietos, el contenido hace fade + slide corto.
+- CSS: hover/press en `.btn`, aparición de `.alert`, cambio de color de `.badge`.
+- GSAP (cargado con `import()` dinámico, fuera del bundle inicial) vía `shared/motion`:
+  `appReveal` (entrada escalonada / ScrollTrigger en la landing), `appCountUp` (conteo de KPIs, valor final
+  en `.sr-only` para lectores de pantalla), `appShiftIn` (desplazamiento del gráfico de streaming).
+- `prefers-reduced-motion`: `gsap.matchMedia()` + CSS; se muestra el estado final sin animar.
+- Limpieza en `ngOnDestroy` (`matchMedia.revert()`, `tween.kill()`); GSAP corre fuera de la zona de Angular.
+- No usar `@angular/animations` para trabajo nuevo.
+
 ## Componentes base
 
 `.btn` (`-primary`, `-lime`, `-ghost`, `-outline`, `-danger`, `-sm`, `-block`), `.card`, `.card-title`,
