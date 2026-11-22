@@ -1,0 +1,36 @@
+# Imagen genérica para los 5 microservicios Spring Boot (Java 17).
+#
+# NO compila: copia el jar ya construido con 'mvn clean package' en la máquina del que
+# despliega (ms-*/target/*-0.0.1-SNAPSHOT.jar). Así la VM no necesita Maven ni el código fuente.
+#
+# Contexto de build: la RAÍZ del repo (o de la copia mínima en la VM, que respeta las mismas
+# rutas). El archivo Dockerfile.servicio.dockerignore, junto a este, deja entrar al contexto
+# solo los jars, para no enviar node_modules, .git, etc. al daemon.
+#
+# Uso (lo hace docker-compose.yml con build.args):
+#   docker build -f deploy/azure/Dockerfile.servicio \
+#     --build-arg JAR=ms-areas/target/ms-areas-0.0.1-SNAPSHOT.jar -t areasverdes/ms-areas .
+FROM eclipse-temurin:17-jre
+
+ARG JAR
+
+# Usuario sin privilegios: el proceso Java no corre como root dentro del contenedor.
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+
+WORKDIR /app
+# El jar queda de root y solo lectura para 'app': el proceso no puede modificar su propio binario.
+COPY ${JAR} /app/app.jar
+
+USER app
+
+# Memoria acotada al límite del contenedor (mem_limit en docker-compose.yml): la JVM detecta el
+# cgroup y usa como heap máximo ese porcentaje. ExitOnOutOfMemoryError => el contenedor muere y
+# 'restart: unless-stopped' lo levanta limpio, en vez de quedar vivo pero degradado.
+# Este ENV es SOLO el respaldo para un 'docker run' manual: docker-compose.yml SIEMPRE lo
+# reemplaza completo con JAVA_TOOL_OPTIONS (por defecto o desde MS_JAVA_TOOL_OPTIONS), así que
+# ambos valores deben mantenerse iguales. Sin -Djava.security.egd: en Java 17 SecureRandom ya usa
+# /dev/urandom sin bloquear en Linux.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60 -XX:MaxMetaspaceSize=192m -Xss512k -XX:+ExitOnOutOfMemoryError"
+
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

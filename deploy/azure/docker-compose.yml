@@ -1,0 +1,472 @@
+# Despliegue de producción en UNA VM Linux de Azure (Ubuntu + Docker + compose plugin).
+#
+# Corre todo con Docker: ZooKeeper + 3 brokers Kafka + kafka-init, RabbitMQ (+ rabbitmq-init),
+# los 5 microservicios, Kafka UI y Caddy (reverse proxy con HTTPS automático de Let's Encrypt).
+# La base de datos NO está acá: es Azure Database for PostgreSQL Flexible Server (DB_HOST).
+#
+# Solo Caddy publica puertos a Internet (80 y 443). Los microservicios, RabbitMQ, Kafka y
+# Kafka UI quedan en la red docker interna; Kafka UI además se ofrece en 127.0.0.1:8090 de la
+# VM para usarla por túnel SSH (ssh -L 8090:localhost:8090 usuario@DOMINIO).
+#
+# Rutas: este archivo vive en deploy/azure/ y referencia el resto del repo con ../../. El script
+# de despliegue copia a la VM SOLO lo necesario, respetando estas mismas rutas relativas:
+#   deploy/azure/{docker-compose.yml,Caddyfile,Dockerfile.servicio*,rabbitmq/,.env}
+#   ms-*/target/ms-*-0.0.1-SNAPSHOT.jar
+#   frontend/dist/frontend/browser/
+#   scripts/kafka/
+#
+# Uso (en la VM, desde la carpeta copiada):
+#   docker compose -f deploy/azure/docker-compose.yml --env-file deploy/azure/.env up -d --build
+#   docker compose -f deploy/azure/docker-compose.yml --env-file deploy/azure/.env ps -a
+#
+# Validar sin levantar nada:
+#   docker compose -f deploy/azure/docker-compose.yml --env-file deploy/azure/.env.ejemplo config -q
+#
+# Presupuesto de memoria (Standard_B4ms = 16 GB): ~12 GB en límites de contenedores
+#   3 x Kafka 1.5 GB + ZooKeeper 512 MB + RabbitMQ 1 GB + 5 x microservicio 1 GB
+#   + Kafka UI 640 MB + Caddy 256 MB  => quedan ~4 GB para el SO y la page cache de Kafka.
+
+name: areasverdes
+
+# ---------------------------------------------------------------------------------------------
+# Bloques reutilizables
+# ---------------------------------------------------------------------------------------------
+
+# Misma configuración probada de docker-compose-kafka.yml, pero SOLO con el listener interno
+# (kafka-N:29092): en la nube nadie se conecta a Kafka desde fuera de la red docker.
+x-kafka-comun: &kafka-comun
+  image: confluentinc/cp-kafka:7.5.0
+  restart: unless-stopped
+  depends_on:
+    zookeeper:
+      condition: service_healthy
+  mem_limit: 1536m
+  networks:
+    - areasverdes
+
+x-kafka-entorno: &kafka-entorno
+  KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092
+  # Los tópicos se crean explícitamente (kafka-init / KafkaAdmin), nunca por un typo.
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_NUM_PARTITIONS: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: "false"
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 3000
+  KAFKA_LOG4J_ROOT_LOGLEVEL: WARN
+  # Heap acotado: el resto del límite del contenedor queda para page cache y memoria nativa.
+  KAFKA_HEAP_OPTS: ${KAFKA_HEAP_OPTS:--Xms512m -Xmx768m}
+
+# Imagen de los microservicios: un solo Dockerfile, el jar se elige con build.args.JAR.
+x-ms-build: &ms-build
+  context: ../..
+  dockerfile: deploy/azure/Dockerfile.servicio
+
+x-ms-comun: &ms-comun
+  restart: unless-stopped
+  # 1 GB por servicio: con MaxRAMPercentage=60 el heap llega a ~600 MB y quedan ~400 MB para
+  # metaspace, code cache, hilos y buffers nativos (JPA, RabbitMQ, Kafka, resilience4j). Si el
+  # total supera mem_limit el kernel mata el contenedor (exit 137) sin que la JVM lo vea como OOM.
+  mem_limit: 1g
+  networks:
+    - areasverdes
+  # Sin 'ports': solo Caddy (misma red docker) llega a los microservicios.
+
+# Variables comunes a los 5 microservicios (ver los application.yml de cada uno).
+x-ms-entorno: &ms-entorno
+  AZURE_ISSUER_URI: ${AZURE_ISSUER_URI:?Falta AZURE_ISSUER_URI}
+  AZURE_API_CLIENT_ID: ${AZURE_API_CLIENT_ID:?Falta AZURE_API_CLIENT_ID}
+  # OBLIGATORIO detrás de Caddy: Caddy termina TLS y reenvía por http://ms-*:80xx conservando
+  # Host=DOMINIO y agregando X-Forwarded-Proto/Host. Sin esto Spring cree que su origen es
+  # http://DOMINIO:80, el navegador manda Origin: https://DOMINIO (443) en POST/PUT/PATCH/DELETE
+  # y CorsUtils la trata como cross-origin => 403 "Invalid CORS request" en las escrituras.
+  SERVER_FORWARD_HEADERS_STRATEGY: framework
+  # Frontend y APIs comparten origen (https://DOMINIO). ms-metricas, ms-kafka-admin y
+  # ms-rabbit-admin aceptan este origen por CORS_ALLOWED_ORIGINS. ms-areas/ms-reportes tienen el
+  # origen fijo en código (localhost:4200) e ignoran esta variable; funcionan solo porque
+  # SERVER_FORWARD_HEADERS_STRATEGY=framework hace que Spring vea https://DOMINIO como su propio
+  # origen (la petición deja de ser cross-origin).
+  CORS_ALLOWED_ORIGINS: https://${DOMINIO:?Falta DOMINIO}
+  KAFKA_BOOTSTRAP_SERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
+  KAFKA_TOPICOS_REPLICAS: 3
+  KAFKA_TOPICOS_MIN_ISR: 2
+  # Fuente única de las opciones de la JVM: reemplaza por completo el ENV de Dockerfile.servicio.
+  JAVA_TOOL_OPTIONS: ${MS_JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=60 -XX:MaxMetaspaceSize=192m -Xss512k -XX:+ExitOnOutOfMemoryError}
+  TZ: ${TZ:-America/Santiago}
+
+# Credenciales AMQP propias (nunca guest). La clave va dentro de la URL: usar una clave sin
+# caracteres reservados de URL (p. ej. 'openssl rand -hex 24'); ver .env.ejemplo.
+x-rabbit-url: &rabbit-url amqp://${RABBITMQ_USER:?Falta RABBITMQ_USER}:${RABBITMQ_PASSWORD:?Falta RABBITMQ_PASSWORD}@rabbitmq:5672/
+
+# Perfil prod: Azure Database for PostgreSQL Flexible Server (sslmode=require por defecto).
+x-db-entorno: &db-entorno
+  APP_PROFILE: prod
+  DB_HOST: ${DB_HOST:?Falta DB_HOST}
+  DB_PORT: ${DB_PORT:-5432}
+  DB_USER: ${DB_USER:?Falta DB_USER}
+  DB_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD}
+  DB_SSLMODE: ${DB_SSLMODE:-require}
+
+services:
+  # -------------------------------------------------------------------------------------------
+  # Apache Kafka: ZooKeeper + 3 brokers + kafka-init
+  # -------------------------------------------------------------------------------------------
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: areasverdes-zookeeper
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      KAFKA_HEAP_OPTS: ${ZOOKEEPER_HEAP_OPTS:--Xms128m -Xmx256m}
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
+    healthcheck:
+      test: ["CMD-SHELL", "zookeeper-shell localhost:2181 ls / > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - areasverdes
+
+  kafka-1:
+    <<: *kafka-comun
+    container_name: areasverdes-kafka-1
+    hostname: kafka-1
+    environment:
+      <<: *kafka-entorno
+      KAFKA_BROKER_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:29092
+    volumes:
+      - kafka1_data:/var/lib/kafka/data
+      - ../../scripts/kafka:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server kafka-1:29092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  kafka-2:
+    <<: *kafka-comun
+    container_name: areasverdes-kafka-2
+    hostname: kafka-2
+    environment:
+      <<: *kafka-entorno
+      KAFKA_BROKER_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:29092
+    volumes:
+      - kafka2_data:/var/lib/kafka/data
+      - ../../scripts/kafka:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server kafka-2:29092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  kafka-3:
+    <<: *kafka-comun
+    container_name: areasverdes-kafka-3
+    hostname: kafka-3
+    environment:
+      <<: *kafka-entorno
+      KAFKA_BROKER_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:29092
+    volumes:
+      - kafka3_data:/var/lib/kafka/data
+      - ../../scripts/kafka:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server kafka-3:29092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # One-shot obligatorio: crea los tópicos del contrato (idempotente) y verifica particiones/RF.
+  # 'ps -a kafka-init' debe mostrar 'Exited (0)'; exit 2 = deriva respecto al contrato, y en ese
+  # caso los microservicios que dependen de él NO arrancan (fallo visible en vez de silencioso).
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: areasverdes-kafka-init
+    depends_on:
+      kafka-1:
+        condition: service_healthy
+      kafka-2:
+        condition: service_healthy
+      kafka-3:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP: kafka-1:29092,kafka-2:29092,kafka-3:29092
+      REPLICAS: 3
+      MIN_ISR: 2
+      KAFKA_HEAP_OPTS: -Xmx256m
+    volumes:
+      - ../../scripts/kafka:/scripts:ro
+    entrypoint: ["bash", "/scripts/crear-topicos.sh"]
+    restart: "no"
+    networks:
+      - areasverdes
+
+  # Kafka UI: SOLO LECTURA y sin puerto público. Se accede por https://DOMINIO/kafka-ui/ (Caddy,
+  # con basic auth) o por túnel SSH a 127.0.0.1:8090 de la VM.
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: areasverdes-kafka-ui
+    restart: unless-stopped
+    mem_limit: 640m
+    depends_on:
+      kafka-1:
+        condition: service_healthy
+      kafka-2:
+        condition: service_healthy
+      kafka-3:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: areasverdes-azure
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+      KAFKA_CLUSTERS_0_READONLY: "true"
+      DYNAMIC_CONFIG_ENABLED: "false"
+      # Servida bajo /kafka-ui para convivir con el frontend en el mismo dominio.
+      SERVER_SERVLET_CONTEXT_PATH: /kafka-ui
+      JAVA_OPTS: -Xmx384m
+    networks:
+      - areasverdes
+
+  # -------------------------------------------------------------------------------------------
+  # RabbitMQ (usuario propio por variables de entorno, nunca guest)
+  # -------------------------------------------------------------------------------------------
+  rabbitmq:
+    image: rabbitmq:4.2-management
+    container_name: areasverdes-rabbitmq
+    hostname: rabbitmq
+    restart: unless-stopped
+    mem_limit: 1g
+    # AMQP (5672) no se publica. El panel de gestión (15672) solo en loopback de la VM, para
+    # verlo por túnel SSH: ssh -L 15672:localhost:15672 usuario@DOMINIO (NSG no abre 15672).
+    ports:
+      - "127.0.0.1:15672:15672"
+    environment:
+      # Se usan SOLO en el primer arranque (volumen vacío): crean el usuario administrador.
+      # Para cambiar la clave después: docker exec areasverdes-rabbitmq rabbitmqctl change_password <usuario> <clave>
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Falta RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Falta RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      # Espera a que el servidor cree su .erlang.cookie: si el CLI (que corre como root) llega
+      # antes, crea la cookie como root y el servidor muere con 'eacces' (visto en volumen nuevo).
+      test: ["CMD-SHELL", "[ -f /var/lib/rabbitmq/.erlang.cookie ] && rabbitmq-diagnostics -q ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - areasverdes
+
+  # One-shot: aplica las políticas de retención (las mismas de rabbitmq/definitions.json).
+  rabbitmq-init:
+    image: curlimages/curl:8.10.1
+    container_name: areasverdes-rabbitmq-init
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      RABBITMQ_MGMT_URL: http://rabbitmq:15672
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+    volumes:
+      - ./rabbitmq/aplicar-politicas.sh:/aplicar-politicas.sh:ro
+    entrypoint: ["sh", "/aplicar-politicas.sh"]
+    restart: "no"
+    networks:
+      - areasverdes
+
+  # -------------------------------------------------------------------------------------------
+  # Microservicios (imágenes desde los jars precompilados; sin puertos publicados)
+  # -------------------------------------------------------------------------------------------
+  ms-reportes:
+    <<: *ms-comun
+    build:
+      <<: *ms-build
+      args:
+        JAR: ms-reportes/target/ms-reportes-0.0.1-SNAPSHOT.jar
+    image: areasverdes/ms-reportes:azure
+    container_name: areasverdes-ms-reportes
+    environment:
+      <<: [*ms-entorno, *db-entorno]
+      SERVER_PORT: 8081
+      DB_NAME: ${DB_NAME_REPORTES:-reportes_db}
+      RABBITMQ_URL: *rabbit-url
+      MS_AREAS_URL: http://ms-areas:8082
+      AREAS_CONSULTA_MODO: ${AREAS_CONSULTA_MODO:-rabbit}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      rabbitmq-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8081/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  ms-areas:
+    <<: *ms-comun
+    build:
+      <<: *ms-build
+      args:
+        JAR: ms-areas/target/ms-areas-0.0.1-SNAPSHOT.jar
+    image: areasverdes/ms-areas:azure
+    container_name: areasverdes-ms-areas
+    environment:
+      <<: [*ms-entorno, *db-entorno]
+      SERVER_PORT: 8082
+      DB_NAME: ${DB_NAME_AREAS:-areas_db}
+      RABBITMQ_URL: *rabbit-url
+      MS_REPORTES_URL: http://ms-reportes:8081
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      rabbitmq-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8082/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  ms-rabbit-admin:
+    <<: *ms-comun
+    build:
+      <<: *ms-build
+      args:
+        JAR: ms-rabbit-admin/target/ms-rabbit-admin-0.0.1-SNAPSHOT.jar
+    image: areasverdes/ms-rabbit-admin:azure
+    container_name: areasverdes-ms-rabbit-admin
+    environment:
+      <<: *ms-entorno
+      SERVER_PORT: 8083
+      RABBITMQ_URL: *rabbit-url
+      # HTTP API de gestión (listar colas/exchanges/bindings): mismo usuario administrador.
+      RABBITMQ_MGMT_URL: http://rabbitmq:15672
+      RABBITMQ_MGMT_USER: ${RABBITMQ_USER}
+      RABBITMQ_MGMT_PASSWORD: ${RABBITMQ_PASSWORD}
+      RABBITMQ_VHOST: /
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8083/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  ms-metricas:
+    <<: *ms-comun
+    build:
+      <<: *ms-build
+      args:
+        JAR: ms-metricas/target/ms-metricas-0.0.1-SNAPSHOT.jar
+    image: areasverdes/ms-metricas:azure
+    container_name: areasverdes-ms-metricas
+    environment:
+      <<: *ms-entorno
+      SERVER_PORT: 8084
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8084/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  ms-kafka-admin:
+    <<: *ms-comun
+    build:
+      <<: *ms-build
+      args:
+        JAR: ms-kafka-admin/target/ms-kafka-admin-0.0.1-SNAPSHOT.jar
+    image: areasverdes/ms-kafka-admin:azure
+    container_name: areasverdes-ms-kafka-admin
+    environment:
+      <<: *ms-entorno
+      SERVER_PORT: 8085
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8085/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # -------------------------------------------------------------------------------------------
+  # Caddy: HTTPS automático (Let's Encrypt) + frontend + ruteo /svc/* a los microservicios
+  # -------------------------------------------------------------------------------------------
+  caddy:
+    image: caddy:2.8.4
+    container_name: areasverdes-caddy
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "80:80"     # desafío HTTP-01 de Let's Encrypt + redirección a HTTPS
+      - "443:443"
+    environment:
+      DOMINIO: ${DOMINIO:?Falta DOMINIO}
+      # Opcional: con CADDY_ACME_EMAIL definido queda 'email correo@dominio' (avisos de Let's
+      # Encrypt); vacío => línea vacía en el bloque global del Caddyfile (cuenta ACME sin correo).
+      CADDY_OPCION_EMAIL: ${CADDY_ACME_EMAIL:+email ${CADDY_ACME_EMAIL}}
+      KAFKA_UI_USER: ${KAFKA_UI_USER:-admin}
+      # Hash bcrypt generado en el despliegue con: docker run --rm caddy:2.8.4 caddy hash-password
+      KAFKA_UI_PASSWORD_HASH: ${KAFKA_UI_PASSWORD_HASH:?Falta KAFKA_UI_PASSWORD_HASH}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../frontend/dist/frontend/browser:/srv/frontend:ro
+      - caddy_data:/data        # certificados y claves ACME (persistir para no agotar el rate limit)
+      - caddy_config:/config
+    depends_on:
+      - ms-reportes
+      - ms-areas
+      - ms-rabbit-admin
+      - ms-metricas
+      - ms-kafka-admin
+      - kafka-ui
+    networks:
+      - areasverdes
+
+networks:
+  areasverdes:
+    name: areasverdes
+
+volumes:
+  zookeeper_data:
+  zookeeper_log:
+  kafka1_data:
+  kafka2_data:
+  kafka3_data:
+  rabbitmq_data:
+  caddy_data:
+  caddy_config:

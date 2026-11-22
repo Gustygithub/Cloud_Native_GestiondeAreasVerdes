@@ -1,0 +1,4 @@
+# .dockerignore propio de Dockerfile.servicio (BuildKit lo usa en lugar del de la raíz).
+# El contexto es la raíz del repo: se excluye todo y solo se dejan entrar los jars precompilados.
+*
+!ms-*/target/*-0.0.1-SNAPSHOT.jar

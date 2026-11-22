@@ -9,3 +9,12 @@ dist/
 .angular/
 .idea/
 *.log
+
+# Despliegue en Azure: el .env real (con secretos) y los artefactos generados en el despliegue
+deploy/azure/.env
+deploy/azure/.env.*
+!deploy/azure/.env.ejemplo
+deploy/azure/.despliegue/
+deploy/azure/*.tar.gz
+deploy/azure/*.pem
+deploy/azure/*.key

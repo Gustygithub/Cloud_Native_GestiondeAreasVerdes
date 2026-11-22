@@ -1,0 +1,114 @@
+# Caddy: único punto de entrada público de la VM (puertos 80 y 443).
+#
+# - HTTPS automático con Let's Encrypt para {$DOMINIO} (<label>.<region>.cloudapp.azure.com).
+#   El puerto 80 queda abierto para el desafío HTTP-01 y para redirigir a HTTPS.
+# - Frontend Angular (dist/frontend/browser) con fallback de SPA a index.html.
+# - Microservicios por prefijo /svc/<servicio>/ con strip del prefijo (handle_path), porque hay
+#   rutas repetidas entre servicios (p. ej. /api/admin/outbox existe en ms-areas y ms-reportes).
+#   Ejemplo: https://DOMINIO/svc/areas/api/areas-verdes -> http://ms-areas:8082/api/areas-verdes
+# - Mismo origen para SPA y APIs => el navegador no hace peticiones CORS cruzadas.
+#
+# Variables (las entrega docker-compose.yml desde el .env de la VM):
+#   DOMINIO                 dominio público (obligatorio)
+#   CADDY_OPCION_EMAIL      opcional: 'email correo@dominio' (compose la arma desde CADDY_ACME_EMAIL)
+#   KAFKA_UI_USER           usuario del basic auth de /kafka-ui/
+#   KAFKA_UI_PASSWORD_HASH  hash bcrypt (caddy hash-password), generado en el despliegue
+#
+# Validar: docker run --rm -e DOMINIO=demo.eastus.cloudapp.azure.com -e KAFKA_UI_USER=admin \
+#   -e KAFKA_UI_PASSWORD_HASH='<hash>' -v "$PWD/deploy/azure:/etc/caddy:ro" caddy:2.8.4 \
+#   caddy validate --config /etc/caddy/Caddyfile
+{
+	# Correo opcional para la cuenta ACME. docker-compose.yml arma la línea completa
+	# 'email <CADDY_ACME_EMAIL>' solo si la variable tiene valor; vacía = cuenta sin correo
+	# (Let's Encrypt lo acepta). Una directiva 'email' sin argumento sería inválida.
+	{$CADDY_OPCION_EMAIL}
+	# La API de administración queda en localhost:2019 DENTRO del contenedor (no se publica);
+	# permite recargar sin cortar: docker exec areasverdes-caddy caddy reload --config /etc/caddy/Caddyfile
+}
+
+(cabeceras_seguridad) {
+	header {
+		# HTTPS obligatorio por 1 año (el dominio ya es solo HTTPS gracias a Caddy).
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		# SAMEORIGIN (no DENY): MSAL renueva tokens en un iframe oculto que vuelve al
+		# redirectUri de este mismo dominio; con DENY esa renovación silenciosa fallaría.
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin-allow-popups"
+		-Server
+		-X-Powered-By
+	}
+}
+
+{$DOMINIO} {
+	import cabeceras_seguridad
+
+	# Logs de acceso en stdout (docker logs areasverdes-caddy).
+	log {
+		output stdout
+		format console
+	}
+
+	# --- Microservicios ------------------------------------------------------------------------
+	handle_path /svc/reportes/* {
+		reverse_proxy ms-reportes:8081
+	}
+
+	handle_path /svc/areas/* {
+		reverse_proxy ms-areas:8082
+	}
+
+	handle_path /svc/rabbit-admin/* {
+		reverse_proxy ms-rabbit-admin:8083
+	}
+
+	# Métricas en vivo por Server-Sent Events: flush inmediato (sin buffer) y sin compresión,
+	# para que cada evento llegue al navegador apenas el servicio lo escribe.
+	handle_path /svc/metricas/* {
+		reverse_proxy ms-metricas:8084 {
+			flush_interval -1
+			transport http {
+				# Conexiones SSE largas (timeout de SSE del servicio: 30 min).
+				read_timeout 0
+			}
+		}
+	}
+
+	handle_path /svc/kafka-admin/* {
+		reverse_proxy ms-kafka-admin:8085
+	}
+
+	# Cualquier otro /svc/... no existe (evita que caiga en el fallback de la SPA).
+	handle /svc/* {
+		respond "Servicio no encontrado" 404
+	}
+
+	# --- Kafka UI (solo lectura) detrás de basic auth -------------------------------------------
+	# Kafka UI corre con SERVER_SERVLET_CONTEXT_PATH=/kafka-ui, por eso NO se quita el prefijo.
+	redir /kafka-ui /kafka-ui/ 308
+	handle /kafka-ui/* {
+		basic_auth {
+			{$KAFKA_UI_USER:admin} {$KAFKA_UI_PASSWORD_HASH}
+		}
+		reverse_proxy kafka-ui:8080
+	}
+
+	# --- Frontend Angular (SPA) -----------------------------------------------------------------
+	handle {
+		root * /srv/frontend
+		encode zstd gzip
+
+		# index.html nunca en caché (así un nuevo despliegue se ve al recargar); los assets con
+		# hash en el nombre (main-XXXX.js, styles-XXXX.css, chunk-XXXX.js) sí, por 1 año.
+		@indice path / /index.html
+		header @indice Cache-Control "no-cache"
+		@assets path_regexp assets_hash \-[A-Za-z0-9]{8,}\.(js|css|woff2?)$
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+
+		# Fallback de SPA: rutas de Angular (/admin, /metricas, ...) sirven index.html.
+		try_files {path} /index.html
+		file_server
+	}
+}
