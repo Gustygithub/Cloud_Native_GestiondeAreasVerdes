@@ -19,10 +19,6 @@
     </a>
   </nav>
 
-  @if (error) {
-    <div class="alert" role="alert"><app-icon name="alert" /><span>{{ error }}</span></div>
-  }
-
   <!-- ===== Métricas ===== -->
   <div class="stats" role="status" aria-live="polite" aria-label="Indicadores del panel">
     <div class="stat-card">
@@ -64,7 +60,7 @@
     <div class="card">
       <h2 class="card-title"><app-icon name="trees" />Áreas verdes</h2>
       <div class="table-wrap">
-        <table class="data">
+        <table class="data" [attr.aria-busy]="cargandoAreas">
           <caption class="sr-only">Áreas verdes registradas</caption>
           <thead>
             <tr><th>Nombre</th><th>Ubicación</th><th>Tipo</th><th>Estado</th><th class="col-num" title="Reportes pendientes">Pendientes</th><th><span class="sr-only">Acciones</span></th></tr>
@@ -82,24 +78,48 @@
                 </td>
                 <td>
                   @if (area.estado === 'INACTIVA') {
-                    <button class="btn btn-ghost btn-sm" (click)="habilitarArea(area)"><app-icon name="play" [size]="16" />Habilitar</button>
+                    <button class="btn btn-ghost btn-sm" (click)="habilitarArea(area)" [disabled]="areasEnCurso.has(area.id)" [attr.aria-busy]="areasEnCurso.has(area.id)">
+                      <app-icon name="play" [size]="16" />{{ areasEnCurso.has(area.id) ? 'Habilitando…' : 'Habilitar' }}
+                    </button>
                   } @else {
-                    <button class="btn btn-outline btn-sm" (click)="deshabilitarArea(area)"><app-icon name="pause" [size]="16" />Deshabilitar</button>
+                    <button class="btn btn-outline btn-sm" (click)="deshabilitarArea(area)" [disabled]="areasEnCurso.has(area.id)" [attr.aria-busy]="areasEnCurso.has(area.id)">
+                      <app-icon name="pause" [size]="16" />{{ areasEnCurso.has(area.id) ? 'Deshabilitando…' : 'Deshabilitar' }}
+                    </button>
                   }
                 </td>
               </tr>
             } @empty {
-              <tr><td class="empty" colspan="6">No hay áreas verdes registradas.</td></tr>
+              <tr><td class="empty" colspan="6">
+                @if (cargandoAreas) { Cargando áreas… }
+                @else if (errorCargaAreas) { No se pudieron cargar las áreas. <button type="button" class="btn-link" (click)="cargarAreasVerdes()">Reintentar</button> }
+                @else { Aún no hay áreas verdes. <button type="button" class="btn-link" (click)="enfocarNuevaArea()">Crea la primera con el formulario «Nueva área verde»</button>. }
+              </td></tr>
             }
           </tbody>
         </table>
       </div>
 
-      <form class="sub-form" (ngSubmit)="crearAreaVerde()">
+      <form class="sub-form" #f="ngForm" (ngSubmit)="crearAreaVerde(f)" novalidate>
         <h3><app-icon name="plus" [size]="18" />Nueva área verde</h3>
         <div class="grid-2">
-          <label class="field"><span>Nombre</span><input name="nombre" [(ngModel)]="nuevaAreaNombre" required /></label>
-          <label class="field"><span>Ubicación</span><input name="ubicacion" [(ngModel)]="nuevaAreaUbicacion" required /></label>
+          <div class="field">
+            <label for="area-nombre"><span>Nombre</span></label>
+            <input id="area-nombre" #inputNombre name="nombre" [(ngModel)]="nuevaAreaNombre" #nombre="ngModel" required pattern=".*\S.*"
+                   [attr.aria-invalid]="nombre.invalid && (nombre.touched || f.submitted)"
+                   [attr.aria-describedby]="nombre.invalid && (nombre.touched || f.submitted) ? 'err-nombre' : null" />
+            @if (nombre.invalid && (nombre.touched || f.submitted)) {
+              <small class="field-error" id="err-nombre"><app-icon name="alert" [size]="14" />Ingresa el nombre del área</small>
+            }
+          </div>
+          <div class="field">
+            <label for="area-ubicacion"><span>Ubicación</span></label>
+            <input id="area-ubicacion" name="ubicacion" [(ngModel)]="nuevaAreaUbicacion" #ubicacion="ngModel" required pattern=".*\S.*"
+                   [attr.aria-invalid]="ubicacion.invalid && (ubicacion.touched || f.submitted)"
+                   [attr.aria-describedby]="ubicacion.invalid && (ubicacion.touched || f.submitted) ? 'err-ubicacion' : null" />
+            @if (ubicacion.invalid && (ubicacion.touched || f.submitted)) {
+              <small class="field-error" id="err-ubicacion"><app-icon name="alert" [size]="14" />Ingresa la ubicación (calle, sector o referencia)</small>
+            }
+          </div>
         </div>
         <label class="field">
           <span>Tipo</span>
@@ -107,7 +127,13 @@
             @for (tipo of tipos; track tipo) { <option [value]="tipo">{{ tipo }}</option> }
           </select>
         </label>
-        <button type="submit" class="btn btn-primary"><app-icon name="plus" [size]="18" />Crear área verde</button>
+        <button type="submit" class="btn btn-primary" [disabled]="f.invalid || creandoArea" [attr.aria-busy]="creandoArea"
+                [attr.aria-describedby]="f.invalid && !creandoArea ? 'pista-area' : null">
+          <app-icon name="plus" [size]="18" />{{ creandoArea ? 'Creando…' : 'Crear área verde' }}
+        </button>
+        @if (f.invalid && !creandoArea) {
+          <p id="pista-area" class="muted pista">Completa el nombre y la ubicación para crear el área.</p>
+        }
       </form>
     </div>
 
@@ -118,15 +144,17 @@
       <form class="sub-form" (ngSubmit)="programarMantenimiento()">
         <label class="field">
           <span>Área verde</span>
-          <select name="area" [(ngModel)]="mantenimientoAreaId" required>
+          <select name="area" [(ngModel)]="mantenimientoAreaId" required
+                  [attr.aria-describedby]="!cargandoAreas && areasProgramables.length === 0 ? 'pista-sin-areas' : null">
             <option [ngValue]="null">Selecciona un área</option>
-            @for (area of areasVerdes; track area.id) {
-              @if (area.estado !== 'INACTIVA') {
-                <option [ngValue]="area.id">{{ area.nombre }} ({{ etiquetaArea(area.estado) }})</option>
-              }
+            @for (area of areasProgramables; track area.id) {
+              <option [ngValue]="area.id">{{ area.nombre }} ({{ etiquetaArea(area.estado) }})</option>
             }
           </select>
         </label>
+        @if (!cargandoAreas && areasProgramables.length === 0) {
+          <p id="pista-sin-areas" class="muted pista">Habilita un área para programarle mantenimiento.</p>
+        }
         <div class="grid-2">
           <label class="field"><span>Fecha programada</span><input type="date" name="fecha" [(ngModel)]="mantenimientoFecha" required /></label>
           <label class="field"><span>Responsable (opcional)</span><input name="responsable" [(ngModel)]="mantenimientoResponsable" /></label>
@@ -134,19 +162,32 @@
 
         <div class="field" role="group" aria-labelledby="lbl-pendientes">
           <span id="lbl-pendientes">Reportes pendientes a resolver</span>
-          <div class="checklist">
+          <div class="checklist" [attr.aria-busy]="cargandoReportes">
             @for (reporte of reportesPendientes; track reporte.id) {
               <label class="check-item" [class.marcado]="reportesSeleccionados.has(reporte.id)">
                 <input type="checkbox" [checked]="reportesSeleccionados.has(reporte.id)" (change)="toggleReporteSeleccionado(reporte.id)" />
                 <span><strong>#{{ reporte.id }}</strong> · {{ reporte.areaVerdeNombre }} — {{ reporte.descripcion }}</span>
               </label>
             } @empty {
-              <p class="muted vacio">No hay reportes pendientes sin mantenimiento asignado.</p>
+              @if (cargandoReportes) {
+                <p class="muted vacio">Cargando reportes pendientes…</p>
+              } @else if (errorCargaReportes) {
+                <p class="muted vacio">No se pudieron cargar los reportes. <button type="button" class="btn-link" (click)="cargarReportesPendientes()">Reintentar</button></p>
+              } @else {
+                <p class="muted vacio">No hay reportes pendientes: cuando los vecinos reporten problemas aparecerán aquí.
+                  Un ciudadano debe crear primero un reporte desde <a routerLink="/reportes">Reportes</a>.</p>
+              }
             }
           </div>
         </div>
 
-        <button type="submit" class="btn btn-primary"><app-icon name="calendar" [size]="18" />Programar mantenimiento</button>
+        <button type="submit" class="btn btn-primary" [disabled]="!!motivoNoProgramable || guardandoMant" [attr.aria-busy]="guardandoMant"
+                [attr.aria-describedby]="motivoNoProgramable ? 'motivo-mant' : null">
+          <app-icon name="calendar" [size]="18" />{{ guardandoMant ? 'Programando…' : 'Programar mantenimiento' }}
+        </button>
+        @if (motivoNoProgramable && !guardandoMant) {
+          <p id="motivo-mant" class="muted pista">{{ motivoNoProgramable }}</p>
+        }
       </form>
     </div>
   </div>
@@ -155,7 +196,7 @@
   <div class="card">
     <h2 class="card-title"><app-icon name="wrench" />Mantenimientos</h2>
     <div class="table-wrap">
-      <table class="data">
+      <table class="data" [attr.aria-busy]="cargandoMant">
         <caption class="sr-only">Mantenimientos programados</caption>
         <thead>
           <tr><th>#</th><th>Área verde</th><th>Fecha</th><th>Estado</th><th>Responsable</th><th>Reportes</th><th><span class="sr-only">Acciones</span></th></tr>
@@ -171,12 +212,18 @@
               <td class="muted">{{ m.reportes.length }}</td>
               <td>
                 @if (m.estado !== 'COMPLETADO') {
-                  <button class="btn btn-ghost btn-sm" (click)="completarMantenimiento(m)"><app-icon name="check-circle" [size]="16" />Marcar completado</button>
+                  <button class="btn btn-ghost btn-sm" (click)="completarMantenimiento(m)" [disabled]="mantEnCurso.has(m.id)" [attr.aria-busy]="mantEnCurso.has(m.id)">
+                    <app-icon name="check-circle" [size]="16" />{{ mantEnCurso.has(m.id) ? 'Completando…' : 'Marcar completado' }}
+                  </button>
                 }
               </td>
             </tr>
           } @empty {
-            <tr><td class="empty" colspan="7">No hay mantenimientos programados.</td></tr>
+            <tr><td class="empty" colspan="7">
+              @if (cargandoMant) { Cargando mantenimientos… }
+              @else if (errorCargaMant) { No se pudieron cargar los mantenimientos. <button type="button" class="btn-link" (click)="cargarMantenimientos()">Reintentar</button> }
+              @else { Aún no hay mantenimientos: prográmalos desde «Programar mantenimiento». }
+            </td></tr>
           }
         </tbody>
       </table>

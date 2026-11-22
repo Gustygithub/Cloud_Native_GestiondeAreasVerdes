@@ -1,15 +1,27 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnInit } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { Component, ElementRef, OnInit, ViewChild, inject } from '@angular/core';
+import { FormsModule, NgForm } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { Observable, Subscription, filter, finalize, switchMap, tap } from 'rxjs';
 import { AreaVerdeService } from '../../core/services/area-verde.service';
 import { MantenimientoService } from '../../core/services/mantenimiento.service';
 import { ReporteService } from '../../core/services/reporte.service';
 import { IconComponent } from '../../shared/icon/icon.component';
+import { ConfirmacionService, NotificacionesService, mensajeErrorBackend } from '../../shared/feedback';
 import { MensajeriaPanelComponent } from './mensajeria-panel/mensajeria-panel.component';
 import { AreaVerde, CategoriaReporte, EstadoMantenimiento, EstadoReporte, MantenimientoResponse, ReporteResponse, TipoAreaVerde } from '../../core/models/reporte.model';
 
 import { CountUpDirective } from '../../shared/motion';
+
+const SERVICIO = 'ms-areas';
+
+/** id fijo del toast de error de carga de cada sección del panel. */
+const ID_TOAST_CARGA = {
+  areas: 'admin-carga-areas',
+  mantenimientos: 'admin-carga-mantenimientos',
+  reportes: 'admin-carga-reportes'
+} as const;
+
 @Component({
   selector: 'app-admin',
   standalone: true,
@@ -18,6 +30,11 @@ import { CountUpDirective } from '../../shared/motion';
   styleUrl: './admin.component.scss'
 })
 export class AdminComponent implements OnInit {
+  private readonly notificaciones = inject(NotificacionesService);
+  private readonly confirmacion = inject(ConfirmacionService);
+
+  @ViewChild('inputNombre') private inputNombre?: ElementRef<HTMLInputElement>;
+
   areasVerdes: AreaVerde[] = [];
   mantenimientos: MantenimientoResponse[] = [];
   reportes: ReporteResponse[] = [];
@@ -71,7 +88,20 @@ export class AdminComponent implements OnInit {
   mantenimientoResponsable = '';
   reportesSeleccionados = new Set<number>();
 
-  error = '';
+  /* ---- Estado de carga y de acciones en curso ---- */
+  cargandoAreas = false;
+  cargandoMant = false;
+  cargandoReportes = false;
+  /** Error de la última carga de cada sección: la tabla dice "No se pudo cargar" en vez del estado vacío. */
+  errorCargaAreas = false;
+  errorCargaMant = false;
+  errorCargaReportes = false;
+
+  creandoArea = false;
+  guardandoMant = false;
+  /** Filas con una acción en curso (deshabilitar/habilitar área, completar mantenimiento). */
+  readonly areasEnCurso = new Set<number>();
+  readonly mantEnCurso = new Set<number>();
 
   constructor(
     private areaVerdeService: AreaVerdeService,
@@ -85,50 +115,163 @@ export class AdminComponent implements OnInit {
     this.cargarReportesPendientes();
   }
 
+  /*
+   * Cargas de cada sección. Si la lista está vacía, el error se ve en línea con su "Reintentar";
+   * el toast (id fijo por sección, no se apila) solo aparece cuando la lista ya tiene datos y ese
+   * aviso no se muestra, y se cierra con la primera recarga correcta. Una carga nueva cancela la
+   * que esté en curso: nunca hay dos en paralelo y gana siempre la más reciente (p. ej. la que
+   * sigue a crear o deshabilitar un área).
+   */
+  private cargaAreas?: Subscription;
+  private cargaMant?: Subscription;
+  private cargaReportes?: Subscription;
+
   cargarAreasVerdes(): void {
-    this.areaVerdeService.listar().subscribe((areas) => (this.areasVerdes = areas));
+    this.cargaAreas?.unsubscribe();
+    this.cargandoAreas = true;
+    this.cargaAreas = this.areaVerdeService.listar().pipe(finalize(() => (this.cargandoAreas = false))).subscribe({
+      next: (areas) => {
+        this.areasVerdes = areas;
+        this.errorCargaAreas = false;
+        this.notificaciones.cerrar(ID_TOAST_CARGA.areas);
+      },
+      error: (err) => {
+        this.errorCargaAreas = true;
+        if (this.areasVerdes.length > 0) {
+          this.avisarErrorCarga(ID_TOAST_CARGA.areas, 'No se pudieron actualizar las áreas verdes', err, () => this.cargarAreasVerdes());
+        }
+      }
+    });
   }
 
   cargarMantenimientos(): void {
-    this.mantenimientoService.listar().subscribe((mantenimientos) => (this.mantenimientos = mantenimientos));
+    this.cargaMant?.unsubscribe();
+    this.cargandoMant = true;
+    this.cargaMant = this.mantenimientoService.listar().pipe(finalize(() => (this.cargandoMant = false))).subscribe({
+      next: (mantenimientos) => {
+        this.mantenimientos = mantenimientos;
+        this.errorCargaMant = false;
+        this.notificaciones.cerrar(ID_TOAST_CARGA.mantenimientos);
+      },
+      error: (err) => {
+        this.errorCargaMant = true;
+        if (this.mantenimientos.length > 0) {
+          this.avisarErrorCarga(ID_TOAST_CARGA.mantenimientos, 'No se pudieron actualizar los mantenimientos', err,
+            () => this.cargarMantenimientos());
+        }
+      }
+    });
   }
 
   cargarReportesPendientes(): void {
-    this.reporteService.listarTodos().subscribe((reportes) => {
-      this.reportes = reportes;
-      this.reportesPendientes = reportes.filter((r) => r.mantenimientoId === null && r.estado !== 'RESUELTO');
+    this.cargaReportes?.unsubscribe();
+    this.cargandoReportes = true;
+    this.cargaReportes = this.reporteService.listarTodos().pipe(finalize(() => (this.cargandoReportes = false))).subscribe({
+      next: (reportes) => {
+        this.reportes = reportes;
+        this.reportesPendientes = reportes.filter((r) => r.mantenimientoId === null && r.estado !== 'RESUELTO');
+        this.errorCargaReportes = false;
+        this.notificaciones.cerrar(ID_TOAST_CARGA.reportes);
+      },
+      error: (err) => {
+        this.errorCargaReportes = true;
+        // El aviso en línea está en la lista de pendientes: se ve solo si esa lista está vacía.
+        if (this.reportesPendientes.length > 0) {
+          this.avisarErrorCarga(ID_TOAST_CARGA.reportes, 'No se pudieron actualizar los reportes', err,
+            () => this.cargarReportesPendientes(), 'ms-reportes');
+        }
+      }
     });
   }
 
+  /* ---- Áreas verdes ---- */
+
+  /** Acción de alto impacto: pide confirmación antes de deshabilitar. */
   deshabilitarArea(area: AreaVerde): void {
-    this.areaVerdeService.deshabilitar(area.id).subscribe({
-      next: () => this.cargarAreasVerdes(),
-      error: (err) => (this.error = this.mensajeError(err))
-    });
+    if (this.areasEnCurso.has(area.id)) return;
+    this.confirmacion.confirmar({
+      titulo: `Deshabilitar ${area.nombre}`,
+      mensaje: 'Los vecinos no podrán reportar en esta área y no se le podrán programar mantenimientos. Puedes volver a habilitarla después.',
+      textoConfirmar: 'Deshabilitar',
+      peligro: true
+    }).pipe(
+      filter(Boolean),
+      switchMap(() => this.enFila(this.areasEnCurso, area.id, this.areaVerdeService.deshabilitar(area.id).pipe(
+        this.notificaciones.seguir({
+          cargando: 'Deshabilitando…',
+          exito: `${area.nombre} deshabilitada`,
+          error: (e) => this.textoError('No se pudo deshabilitar el área', e)
+        })
+      )))
+    ).subscribe({ next: () => this.cargarAreasVerdes(), error: () => undefined });
   }
 
   habilitarArea(area: AreaVerde): void {
-    this.areaVerdeService.habilitar(area.id).subscribe({
-      next: () => this.cargarAreasVerdes(),
-      error: (err) => (this.error = this.mensajeError(err))
-    });
+    if (this.areasEnCurso.has(area.id)) return;
+    this.enFila(this.areasEnCurso, area.id, this.areaVerdeService.habilitar(area.id).pipe(
+      this.notificaciones.seguir({
+        cargando: 'Habilitando…',
+        exito: `${area.nombre} habilitada`,
+        error: (e) => this.textoError('No se pudo habilitar el área', e)
+      })
+    )).subscribe({ next: () => this.cargarAreasVerdes(), error: () => undefined });
   }
 
-  crearAreaVerde(): void {
-    if (!this.nuevaAreaNombre.trim() || !this.nuevaAreaUbicacion.trim()) {
-      return;
-    }
+  crearAreaVerde(form?: NgForm): void {
+    const nombre = (this.nuevaAreaNombre ?? '').trim();
+    const ubicacion = (this.nuevaAreaUbicacion ?? '').trim();
+    // "Crear área verde" está deshabilitado con la pista visible mientras falten datos
+    // (mismo patrón que "Programar mantenimiento"); esta guarda es solo defensiva.
+    if (this.creandoArea || !nombre || !ubicacion) return;
+    this.creandoArea = true;
     this.areaVerdeService
-      .crear({ nombre: this.nuevaAreaNombre, ubicacion: this.nuevaAreaUbicacion, tipo: this.nuevaAreaTipo, estado: 'ACTIVA' })
+      .crear({ nombre, ubicacion, tipo: this.nuevaAreaTipo, estado: 'ACTIVA' })
+      .pipe(
+        this.notificaciones.seguir({
+          cargando: 'Creando área verde…',
+          exito: `Área '${nombre}' creada`,
+          error: (e) => this.textoError('No se pudo crear el área verde', e)
+        }),
+        finalize(() => (this.creandoArea = false))
+      )
       .subscribe({
         next: () => {
           this.nuevaAreaNombre = '';
           this.nuevaAreaUbicacion = '';
           this.nuevaAreaTipo = 'PLAZA';
+          form?.resetForm({ nombre: '', ubicacion: '', tipo: 'PLAZA' });
           this.cargarAreasVerdes();
+          // Listo para cargar otra: el foco vuelve al primer campo.
+          setTimeout(() => this.inputNombre?.nativeElement.focus());
         },
-        error: (err) => (this.error = this.mensajeError(err))
+        error: () => undefined
       });
+  }
+
+  /** Lleva el foco al formulario "Nueva área verde" (desde el estado vacío de la tabla). */
+  enfocarNuevaArea(): void {
+    this.inputNombre?.nativeElement.focus();
+  }
+
+  /* ---- Mantenimientos ---- */
+
+  get areasProgramables(): AreaVerde[] {
+    return this.areasVerdes.filter(a => a.estado !== 'INACTIVA');
+  }
+
+  /** Por qué todavía no se puede programar ('' si está todo completo). */
+  get motivoNoProgramable(): string {
+    if (this.reportesPendientes.length === 0) {
+      return this.cargandoReportes ? 'Cargando reportes pendientes…' : 'No hay reportes pendientes que asignar';
+    }
+    if (!this.mantenimientoAreaId) {
+      return this.areasProgramables.length === 0 && !this.cargandoAreas
+        ? 'Habilita un área para programarle mantenimiento'
+        : 'Selecciona un área';
+    }
+    if (!this.mantenimientoFecha) return 'Elige una fecha';
+    if (this.reportesSeleccionados.size === 0) return 'Marca al menos un reporte pendiente';
+    return '';
   }
 
   toggleReporteSeleccionado(id: number): void {
@@ -140,49 +283,111 @@ export class AdminComponent implements OnInit {
   }
 
   programarMantenimiento(): void {
-    if (!this.mantenimientoAreaId || !this.mantenimientoFecha || this.reportesSeleccionados.size === 0) {
+    if (this.guardandoMant) return;
+    const motivo = this.motivoNoProgramable;
+    if (motivo) {
+      this.notificaciones.advertencia('No se puede programar todavía', motivo);
       return;
     }
-    this.mantenimientoService
-      .programar({
-        areaVerdeId: this.mantenimientoAreaId,
-        fechaProgramada: this.mantenimientoFecha,
+    const areaId = this.mantenimientoAreaId!;
+    const area = this.areasVerdes.find(a => a.id === areaId);
+    const nombreArea = area?.nombre ?? `el área #${areaId}`;
+    const fecha = this.mantenimientoFecha;
+    const reporteIds = Array.from(this.reportesSeleccionados);
+
+    this.confirmacion.confirmar({
+      titulo: 'Programar mantenimiento',
+      mensaje: `Se asignarán ${reporteIds.length} reporte(s) a ${nombreArea} el ${this.fechaLegible(fecha)}, que pasarán a 'En mantenimiento'.`,
+      textoConfirmar: 'Programar',
+      icono: 'calendar'
+    }).pipe(
+      filter(Boolean),
+      tap(() => (this.guardandoMant = true)),
+      switchMap(() => this.mantenimientoService.programar({
+        areaVerdeId: areaId,
+        fechaProgramada: fecha,
         responsable: this.mantenimientoResponsable || undefined,
-        reporteIds: Array.from(this.reportesSeleccionados)
-      })
-      .subscribe({
-        next: () => {
-          this.mantenimientoAreaId = null;
-          this.mantenimientoFecha = '';
-          this.mantenimientoResponsable = '';
-          this.reportesSeleccionados.clear();
-          this.cargarAreasVerdes();
-          this.cargarMantenimientos();
-          this.cargarReportesPendientes();
-        },
-        error: (err) => (this.error = this.mensajeError(err))
-      });
+        reporteIds
+      }).pipe(this.notificaciones.seguir({
+        cargando: 'Programando mantenimiento…',
+        exito: `Mantenimiento programado para ${nombreArea}`,
+        error: (e) => this.textoError('No se pudo programar el mantenimiento', e)
+      }))),
+      finalize(() => (this.guardandoMant = false))
+    ).subscribe({
+      next: () => {
+        this.mantenimientoAreaId = null;
+        this.mantenimientoFecha = '';
+        this.mantenimientoResponsable = '';
+        this.reportesSeleccionados.clear();
+        this.cargarAreasVerdes();
+        this.cargarMantenimientos();
+        this.cargarReportesPendientes();
+      },
+      error: () => undefined
+    });
   }
 
+  /** Cierra el mantenimiento y resuelve sus reportes en bloque: irreversible, se confirma. */
   completarMantenimiento(mantenimiento: MantenimientoResponse): void {
-    this.mantenimientoService.actualizarEstado(mantenimiento.id, 'COMPLETADO').subscribe({
+    if (this.mantEnCurso.has(mantenimiento.id)) return;
+    this.confirmacion.confirmar({
+      titulo: `Completar mantenimiento #${mantenimiento.id}`,
+      mensaje: `Los ${mantenimiento.reportes.length} reporte(s) asociados pasarán a 'Resuelto' y el área volverá a 'Activa'. Esta acción no se puede deshacer.`,
+      textoConfirmar: 'Marcar completado',
+      peligro: true,
+      icono: 'check-circle'
+    }).pipe(
+      filter(Boolean),
+      switchMap(() => this.enFila(this.mantEnCurso, mantenimiento.id,
+        this.mantenimientoService.actualizarEstado(mantenimiento.id, 'COMPLETADO').pipe(this.notificaciones.seguir({
+          cargando: 'Completando…',
+          exito: `Mantenimiento #${mantenimiento.id} completado`,
+          error: (e) => this.textoError('No se pudo completar el mantenimiento', e)
+        }))))
+    ).subscribe({
       next: () => {
         this.cargarAreasVerdes();
         this.cargarMantenimientos();
         this.cargarReportesPendientes();
       },
-      error: (err) => (this.error = this.mensajeError(err))
+      error: () => undefined
     });
   }
 
-  private mensajeError(err: unknown): string {
-    const httpError = err as { status?: number; error?: { message?: string } };
-    if (httpError.status === 403) {
-      return 'No tenés permiso para esta acción (403).';
+  /* ---- Utilidades ---- */
+
+  /** Marca la fila como "en curso" mientras dura la petición. */
+  private enFila<T>(enCurso: Set<number>, id: number, peticion$: Observable<T>): Observable<T> {
+    enCurso.add(id);
+    return peticion$.pipe(finalize(() => enCurso.delete(id)));
+  }
+
+  private fechaLegible(fecha: string): string {
+    const [a, m, d] = fecha.split('-');
+    return a && m && d ? `${d}/${m}/${a}` : fecha;
+  }
+
+  private textoError(titulo: string, err: unknown, servicio = SERVICIO): string {
+    return `${titulo}. ${this.detalleError(err, servicio)}`;
+  }
+
+  private avisarErrorCarga(id: string, titulo: string, err: unknown, reintentar: () => void, servicio = SERVICIO): void {
+    this.notificaciones.error(titulo, this.detalleError(err, servicio), {
+      id,
+      accion: { etiqueta: 'Reintentar', alHacer: reintentar }
+    });
+  }
+
+  /**
+   * Detalle legible del error HTTP. mensajeErrorBackend está pensado para Kafka: su texto 503
+   * ("Kafka no está disponible") no aplica a ms-areas/ms-reportes, así que ese caso se resuelve aquí.
+   */
+  private detalleError(err: unknown, servicio: string): string {
+    const e = err as { status?: number; error?: { message?: string } } | null;
+    if (e?.status === 503) {
+      return e.error?.message?.trim() || `${servicio} no está disponible en este momento. Intenta de nuevo en unos minutos.`;
     }
-    if (httpError.status === 409) {
-      return httpError.error?.message ?? 'Conflicto: el área ya está en mantenimiento.';
-    }
-    return 'Ocurrió un error al comunicarse con el backend.';
+    return mensajeErrorBackend(err, servicio);
   }
 }

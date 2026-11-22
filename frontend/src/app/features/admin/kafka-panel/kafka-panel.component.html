@@ -23,8 +23,10 @@
     </div>
   </header>
 
-  @if (error) { <div class="alert" role="alert"><app-icon name="alert" [size]="18" /><span>{{ error }}</span></div> }
-  @if (info) { <div class="alert alert-info" role="status"><app-icon name="info" [size]="18" /><span>{{ info }}</span></div> }
+  @if (errorCarga) {
+    <div class="alert alerta-carga" role="alert"><app-icon name="alert" [size]="18" /><span><strong>No se pudieron cargar los datos de Kafka.</strong> {{ errorCarga }}</span>
+      <button type="button" class="btn btn-outline btn-sm" (click)="actualizar()" [disabled]="cargando"><app-icon name="refresh" [size]="16" />Reintentar</button></div>
+  }
 
   <!-- ===== Clúster ===== -->
   <div class="card">
@@ -95,13 +97,13 @@
     <!-- ===== Tópicos ===== -->
     <div class="card">
       <div class="cabecera">
-        <h2 class="card-title"><app-icon name="layers" />Tópicos</h2>
+        <h2 class="card-title" id="kafka-h-topicos" tabindex="-1"><app-icon name="layers" />Tópicos</h2>
         <label class="check"><input type="checkbox" [(ngModel)]="mostrarInternos" /> Mostrar internos</label>
       </div>
       <div class="table-wrap">
         <table class="data">
           <caption class="sr-only">Tópicos del clúster</caption>
-          <thead><tr><th scope="col">Nombre</th><th scope="col">Particiones</th><th scope="col">RF</th><th scope="col"><span class="sr-only">Acciones</span></th></tr></thead>
+          <thead><tr><th scope="col">Nombre</th><th scope="col">Particiones</th><th scope="col"><abbr title="Factor de replicación">Réplicas</abbr></th><th scope="col"><span class="sr-only">Acciones</span></th></tr></thead>
           <tbody>
             @for (t of topicosVisibles; track t.nombre) {
               <tr [class.sel]="topico?.nombre === t.nombre">
@@ -109,34 +111,53 @@
                   <span class="protegido" title="Tópico del contrato: no se puede eliminar"><app-icon name="lock" [size]="14" /><span class="sr-only">protegido</span></span> }</td>
                 <td>{{ t.particiones }}</td>
                 <td>{{ t.factorReplicacion }}</td>
-                <td><button type="button" class="btn btn-ghost btn-sm" (click)="seleccionarTopico(t.nombre)" [attr.aria-label]="'Ver ' + t.nombre">
-                  <app-icon name="eye" [size]="16" />Ver</button></td>
+                <td><button type="button" class="btn btn-ghost btn-sm" (click)="seleccionarTopico(t.nombre)" [attr.data-ver-topico]="t.nombre"
+                  [attr.aria-label]="'Ver ' + t.nombre" [attr.aria-busy]="cargandoDetalle() === 'topico:' + t.nombre || null">
+                  @if (cargandoDetalle() === 'topico:' + t.nombre) { <span class="spinner" aria-hidden="true"></span>Cargando… } @else { <app-icon name="eye" [size]="16" />Ver }</button></td>
               </tr>
             } @empty {
-              <tr><td class="empty" colspan="4">Sin tópicos.</td></tr>
+              <tr><td class="empty" colspan="4">No hay tópicos de aplicación. Crea uno con el formulario de abajo@if (hayInternosOcultos) { o activa «Mostrar internos»}.</td></tr>
             }
           </tbody>
         </table>
       </div>
 
-      <form class="sub-form" (ngSubmit)="crearTopico()">
+      <form class="sub-form" #formCrear="ngForm" (ngSubmit)="crearTopico()" novalidate>
         <h3><app-icon name="plus" [size]="18" />Crear tópico</h3>
-        <label class="field"><span>Nombre</span><input name="nombre" [(ngModel)]="nuevoNombre" required placeholder="areasverdes.ejemplo" /></label>
+        <label class="field"><span>Nombre</span><input id="kafka-in-nombre" name="nombre" [(ngModel)]="nuevoNombre" required placeholder="areasverdes.ejemplo"
+            (blur)="tocar('nombre')" [attr.aria-invalid]="ver('nombre', 'crear') && !!errorNombre"
+            [attr.aria-describedby]="ver('nombre', 'crear') && errorNombre ? 'kafka-err-nombre kafka-ayuda-nombre' : 'kafka-ayuda-nombre'" />
+          @if (ver('nombre', 'crear') && errorNombre) { <small class="field-error" id="kafka-err-nombre">{{ errorNombre }}</small> }
+          <small class="ayuda" id="kafka-ayuda-nombre">Letras, números, punto, guion y guion bajo (máx. 249).</small></label>
         <div class="grid">
-          <label class="field"><span>Particiones</span><input type="number" min="1" name="part" [(ngModel)]="nuevoParticiones" /></label>
-          <label class="field"><span>Replicación</span><input type="number" min="1" name="rf" [(ngModel)]="nuevoRf" /></label>
-          <label class="field"><span>retention.ms</span><input name="ret" [(ngModel)]="nuevoRetention" placeholder="por defecto" /></label>
-          <label class="field"><span>cleanup.policy</span>
-            <select name="cp" [(ngModel)]="nuevoCleanup">@for (p of politicas; track p) { <option [value]="p">{{ p }}</option> }</select>
+          <label class="field"><span>Particiones</span><input id="kafka-in-part" type="number" min="1" name="part" [(ngModel)]="nuevoParticiones"
+              (blur)="tocar('part')" [attr.aria-invalid]="ver('part', 'crear') && !!errorNuevoParticiones"
+              [attr.aria-describedby]="ver('part', 'crear') && errorNuevoParticiones ? 'kafka-err-part' : null" />
+            @if (ver('part', 'crear') && errorNuevoParticiones) { <small class="field-error" id="kafka-err-part">{{ errorNuevoParticiones }}</small> }</label>
+          <label class="field"><span><abbr title="Factor de replicación">Réplicas</abbr></span><input id="kafka-in-rf" type="number" min="1" name="rf" [(ngModel)]="nuevoRf"
+              (blur)="tocar('rf')" [attr.aria-invalid]="ver('rf', 'crear') && !!errorNuevoRf"
+              [attr.aria-describedby]="ver('rf', 'crear') && errorNuevoRf ? 'kafka-err-rf' : null" />
+            @if (ver('rf', 'crear') && errorNuevoRf) { <small class="field-error" id="kafka-err-rf">{{ errorNuevoRf }}</small> }</label>
+          <label class="field"><span>Retención (ms)</span><input id="kafka-in-ret" name="ret" inputmode="numeric" [(ngModel)]="nuevoRetention" placeholder="valor del clúster"
+              (blur)="tocar('ret')" [attr.aria-invalid]="ver('ret', 'crear') && !!errorNuevoRetention"
+              [attr.aria-describedby]="ver('ret', 'crear') && errorNuevoRetention ? 'kafka-err-ret kafka-ayuda-ret' : 'kafka-ayuda-ret'" />
+            @if (ver('ret', 'crear') && errorNuevoRetention) { <small class="field-error" id="kafka-err-ret">{{ errorNuevoRetention }}</small> }
+            <small class="ayuda" id="kafka-ayuda-ret">Vacío = valor del clúster; -1 = sin límite. <code>retention.ms</code></small></label>
+          <label class="field"><span>Política de limpieza</span>
+            <select name="cp" [(ngModel)]="nuevoCleanup" aria-describedby="kafka-ayuda-cp">@for (p of politicas; track p) { <option [value]="p">{{ p }}</option> }</select>
+            <small class="ayuda" id="kafka-ayuda-cp"><code>cleanup.policy</code></small>
           </label>
         </div>
-        <button type="submit" class="btn btn-primary" [disabled]="procesando"><app-icon name="plus" [size]="18" />Crear tópico</button>
+        <button type="submit" class="btn btn-primary" [disabled]="procesando || !nuevoNombre.trim() || crearConErrores"
+          [attr.aria-busy]="accionEnCurso() === 'crear' || null"
+          [attr.aria-describedby]="!nuevoNombre.trim() ? 'kafka-ayuda-nombre' : idErrorCrear">
+          @if (accionEnCurso() === 'crear') { <span class="spinner" aria-hidden="true"></span>Creando… } @else { <app-icon name="plus" [size]="18" />Crear tópico }</button>
       </form>
     </div>
 
     <!-- ===== Consumer groups ===== -->
     <div class="card">
-      <h2 class="card-title"><app-icon name="users" />Consumer groups</h2>
+      <h2 class="card-title" id="kafka-h-grupos" tabindex="-1"><app-icon name="users" />Consumer groups</h2>
       <span class="sr-only" role="status">Lag total de grupos: {{ lagTotalGrupos }} mensajes pendientes</span>
       <div class="table-wrap">
         <table class="data">
@@ -146,7 +167,7 @@
             @for (g of grupos; track g.groupId) {
               <tr [class.sel]="grupo?.groupId === g.groupId">
                 <td><code>{{ g.groupId }}</code></td>
-                <td><span class="badge" [ngClass]="claseEstado(g.estado)">{{ g.estado }}</span></td>
+                <td><span class="badge" [ngClass]="claseEstado(g.estado)" [title]="g.estado">{{ etiquetaEstado(g.estado) }}</span></td>
                 <td>{{ g.miembros }}</td>
                 <td>
                   @if (g.lagTotal > 0) {
@@ -155,11 +176,12 @@
                     <span class="lag-ok"><strong>{{ g.lagTotal }}</strong> al día</span>
                   }
                 </td>
-                <td><button type="button" class="btn btn-ghost btn-sm" (click)="seleccionarGrupo(g.groupId)" [attr.aria-label]="'Ver ' + g.groupId">
-                  <app-icon name="eye" [size]="16" />Ver</button></td>
+                <td><button type="button" class="btn btn-ghost btn-sm" (click)="seleccionarGrupo(g.groupId)" [attr.data-ver-grupo]="g.groupId"
+                  [attr.aria-label]="'Ver ' + g.groupId" [attr.aria-busy]="cargandoDetalle() === 'grupo:' + g.groupId || null">
+                  @if (cargandoDetalle() === 'grupo:' + g.groupId) { <span class="spinner" aria-hidden="true"></span>Cargando… } @else { <app-icon name="eye" [size]="16" />Ver }</button></td>
               </tr>
             } @empty {
-              <tr><td class="empty" colspan="5">Sin consumer groups.</td></tr>
+              <tr><td class="empty" colspan="5">Ningún consumidor se ha conectado todavía. Los grupos aparecen cuando un microservicio empieza a leer.</td></tr>
             }
           </tbody>
         </table>
@@ -169,11 +191,11 @@
 
   <!-- ===== Detalle de tópico ===== -->
   @if (topico) {
-    <div class="card">
+    <div class="card detalle-topico">
       <div class="cabecera">
-        <h2 class="card-title"><app-icon name="search" /><code>{{ topico.nombre }}</code>
+        <h2 class="card-title" id="kafka-detalle-topico" tabindex="-1"><app-icon name="search" /><span class="sr-only">Tópico </span><code>{{ topico.nombre }}</code>
           @if (topico.protegido) { <span class="badge badge-info"><app-icon name="lock" [size]="12" />Protegido</span> }</h2>
-        <span class="muted">{{ topico.particiones }} particiones · RF {{ topico.factorReplicacion }} · {{ topico.mensajesTotales }} mensajes</span>
+        <span class="muted">{{ topico.particiones }} particiones · {{ topico.factorReplicacion }} <abbr title="factor de replicación">réplicas</abbr> · {{ topico.mensajesTotales }} mensajes</span>
         <button type="button" class="btn btn-outline" (click)="cerrarTopico()"><app-icon name="x" [size]="18" />Cerrar</button>
       </div>
       <div class="table-wrap">
@@ -207,27 +229,44 @@
           </dl>
         </div>
         <div>
-          <form (ngSubmit)="guardarConfigs()">
+          <form (ngSubmit)="guardarConfigs()" novalidate>
             <h3><app-icon name="wrench" [size]="18" />Editar</h3>
-            <label class="field"><span>retention.ms</span><input name="retention" [(ngModel)]="retentionMs" /></label>
-            <label class="field"><span>cleanup.policy</span>
+            @if (topico.interno) { <p class="muted nota" id="kafka-nota-interno"><app-icon name="lock" [size]="14" /> Tópico interno de Kafka: es de solo lectura.</p> }
+            <label class="field"><span>Retención (ms)</span><input id="kafka-in-retention" name="retention" inputmode="numeric" [(ngModel)]="retentionMs"
+                (blur)="tocar('retention')" [attr.aria-invalid]="!!errorRetention"
+                [attr.aria-describedby]="errorRetention ? 'kafka-err-retention kafka-ayuda-retention' : 'kafka-ayuda-retention'" />
+              @if (errorRetention) { <small class="field-error" id="kafka-err-retention">{{ errorRetention }}</small> }
+              <small class="ayuda" id="kafka-ayuda-retention">-1 = sin límite. <code>retention.ms</code></small></label>
+            <label class="field"><span>Política de limpieza</span>
               <select name="cleanup" [(ngModel)]="cleanupPolicy" [disabled]="topico.protegido"
                 [title]="topico.protegido ? 'La fija el contrato de la plataforma' : ''" [attr.aria-describedby]="topico.protegido ? 'kafka-nota-cleanup' : null">@for (p of politicas; track p) { <option [value]="p">{{ p }}</option> }</select>
             </label>
-            @if (topico.protegido) { <p class="muted nota" id="kafka-nota-cleanup"><app-icon name="lock" [size]="14" /> cleanup.policy la fija el contrato de la plataforma.</p> }
-            <button type="submit" class="btn btn-primary" [disabled]="procesando || topico.interno">Guardar configuración</button>
+            @if (topico.protegido) { <p class="muted nota" id="kafka-nota-cleanup"><app-icon name="lock" [size]="14" /> La política de limpieza la fija el contrato de la plataforma.</p> }
+            <button type="submit" class="btn btn-primary" [disabled]="procesando || topico.interno || !hayCambiosConfig || !!errorRetention"
+              [title]="topico.interno ? 'Tópico interno de Kafka: es de solo lectura' : ''"
+              [attr.aria-busy]="accionEnCurso() === 'configs' || null"
+              [attr.aria-describedby]="topico.interno ? 'kafka-nota-interno' : (errorRetention ? 'kafka-err-retention' : (!hayCambiosConfig ? 'kafka-ayuda-sin-cambios' : null))">
+              @if (accionEnCurso() === 'configs') { <span class="spinner" aria-hidden="true"></span>Guardando… } @else { Guardar configuración }</button>
+            @if (!topico.interno && !hayCambiosConfig && !errorRetention) { <small class="ayuda bloque" id="kafka-ayuda-sin-cambios">Sin cambios pendientes.</small> }
           </form>
-          <form class="fila" (ngSubmit)="aumentarParticiones()">
-            <label class="field"><span>Particiones</span><input type="number" name="np" [min]="topico.particiones + 1" [(ngModel)]="nuevasParticiones" /></label>
-            <button type="submit" class="btn btn-outline" [disabled]="procesando || topico.interno || topico.protegido"
-              [title]="topico.protegido ? 'Las particiones de la plataforma las fija el contrato de tópicos' : ''"
-              [attr.aria-describedby]="topico.protegido ? 'kafka-nota-particiones' : null"><app-icon name="plus" [size]="18" />Aumentar</button>
+          <form class="fila" (ngSubmit)="aumentarParticiones()" novalidate>
+            <label class="field"><span>Particiones</span><input type="number" name="np" [min]="topico.particiones + 1" [(ngModel)]="nuevasParticiones"
+                [disabled]="topico.interno || topico.protegido" [attr.aria-describedby]="!topico.interno && !topico.protegido ? 'kafka-ayuda-particiones' : null" /></label>
+            <button type="submit" class="btn btn-outline"
+              [disabled]="procesando || topico.interno || topico.protegido || !nuevasParticiones || nuevasParticiones <= topico.particiones"
+              [title]="topico.interno ? 'Tópico interno de Kafka: es de solo lectura' : (topico.protegido ? 'Las particiones de la plataforma las fija el contrato de tópicos' : '')"
+              [attr.aria-busy]="accionEnCurso() === 'particiones' || null"
+              [attr.aria-describedby]="topico.interno ? 'kafka-nota-interno' : (topico.protegido ? 'kafka-nota-particiones' : 'kafka-ayuda-particiones')">
+              @if (accionEnCurso() === 'particiones') { <span class="spinner" aria-hidden="true"></span>Aumentando… } @else { <app-icon name="plus" [size]="18" />Aumentar }</button>
           </form>
           @if (topico.protegido) { <p class="muted nota" id="kafka-nota-particiones"><app-icon name="lock" [size]="14" /> Las particiones de la plataforma las fija el contrato de tópicos.</p> }
+          @else if (!topico.interno) { <small class="ayuda bloque" id="kafka-ayuda-particiones">Ingresa un número mayor que {{ topico.particiones }} (Kafka solo permite aumentar).</small> }
           <div class="zona-peligro">
             <button type="button" class="btn btn-danger" (click)="eliminarTopico()" [disabled]="procesando || topico.interno || topico.protegido"
-              [title]="topico.protegido ? 'Tópico del contrato de la plataforma: no se puede eliminar' : ''"
-              [attr.aria-describedby]="topico.protegido ? 'kafka-nota-eliminar' : null"><app-icon name="trash" [size]="18" />Eliminar tópico</button>
+              [title]="topico.interno ? 'Tópico interno de Kafka: es de solo lectura' : (topico.protegido ? 'Tópico del contrato de la plataforma: no se puede eliminar' : '')"
+              [attr.aria-busy]="accionEnCurso() === 'eliminarTopico' || null"
+              [attr.aria-describedby]="topico.interno ? 'kafka-nota-interno' : (topico.protegido ? 'kafka-nota-eliminar' : null)">
+              @if (accionEnCurso() === 'eliminarTopico') { <span class="spinner" aria-hidden="true"></span>Eliminando… } @else { <app-icon name="trash" [size]="18" />Eliminar tópico }</button>
             @if (topico.protegido) { <p class="muted nota" id="kafka-nota-eliminar"><app-icon name="lock" [size]="14" /> Tópico del contrato de la plataforma: no se puede eliminar.</p> }
           </div>
         </div>
@@ -237,10 +276,11 @@
 
   <!-- ===== Detalle de consumer group ===== -->
   @if (grupo) {
-    <div class="card">
+    <div class="card detalle-grupo">
       <div class="cabecera">
-        <h2 class="card-title"><app-icon name="users" /><code>{{ grupo.groupId }}</code>
-          <span class="badge" [ngClass]="claseEstado(grupo.estado)">{{ grupo.estado }}</span></h2>
+        <h2 class="card-title" id="kafka-detalle-grupo" tabindex="-1"><app-icon name="users" /><span class="sr-only">Consumer group </span><code>{{ grupo.groupId }}</code>
+          <span class="badge" [ngClass]="claseEstado(grupo.estado)">{{ etiquetaEstado(grupo.estado) }}</span>
+          <code class="tecnico">{{ grupo.estado }}</code></h2>
         <button type="button" class="btn btn-outline" (click)="cerrarGrupo()"><app-icon name="x" [size]="18" />Cerrar</button>
       </div>
       <p class="muted">Lag total <strong [class.lag]="grupo.lagTotal > 0">{{ grupo.lagTotal }}</strong> · {{ grupo.miembros.length }} miembros
@@ -290,30 +330,45 @@
         </div>
       }
 
-      <form class="sub-form" (ngSubmit)="resetearOffsets()">
+      <form class="sub-form" (ngSubmit)="resetearOffsets()" novalidate>
         <h3><app-icon name="refresh" [size]="18" />Resetear offsets</h3>
         @if (grupoActivo) {
-          <div class="alert alert-warn"><app-icon name="alert" [size]="18" /><span>Kafka solo permite resetear con el grupo vacío: detén primero sus consumidores.</span></div>
+          <div class="alert alert-warn" id="kafka-nota-grupo-activo"><app-icon name="alert" [size]="18" /><span>Hay {{ grupo.miembros.length }} {{ grupo.miembros.length === 1 ? 'consumidor conectado' : 'consumidores conectados' }}. Detenlos para poder resetear offsets o eliminar el grupo.</span></div>
+        }
+        @if (!topicosDelGrupo.length) {
+          <p class="muted nota" id="kafka-nota-sin-offsets"><app-icon name="info" [size]="14" /> Este grupo aún no confirmó offsets en ningún tópico: podrás resetearlos después de su primer consumo.</p>
         }
         <div class="grid">
           <label class="field"><span>Tópico</span>
-            <select name="rt" [(ngModel)]="resetTopico">@for (t of topicosDelGrupo; track t) { <option [value]="t">{{ t }}</option> }</select>
+            <select name="rt" [(ngModel)]="resetTopico" [disabled]="!topicosDelGrupo.length">@for (t of topicosDelGrupo; track t) { <option [value]="t">{{ t }}</option> }</select>
           </label>
           <label class="field"><span>Estrategia</span>
             <select name="re" [(ngModel)]="resetEstrategia">@for (e of estrategias; track e.valor) { <option [value]="e.valor">{{ e.label }}</option> }</select>
           </label>
           @if (resetEstrategia === 'OFFSET') {
-            <label class="field"><span>Offset</span><input type="number" min="0" name="rv" [(ngModel)]="resetValor" /></label>
+            <label class="field"><span>Offset</span><input id="kafka-in-rv" type="number" min="0" name="rv" [(ngModel)]="resetValor"
+                (blur)="tocar('rv')" [attr.aria-invalid]="ver('rv', 'reset') && !!errorOffset"
+                [attr.aria-describedby]="ver('rv', 'reset') && errorOffset ? 'kafka-err-rv' : null" />
+              @if (ver('rv', 'reset') && errorOffset) { <small class="field-error" id="kafka-err-rv">{{ errorOffset }}</small> }</label>
           }
           @if (resetEstrategia === 'TIMESTAMP') {
-            <label class="field"><span>Fecha y hora</span><input type="datetime-local" name="rf" [(ngModel)]="resetFecha" /></label>
+            <label class="field"><span>Fecha y hora</span><input id="kafka-in-rfecha" type="datetime-local" name="rf" [(ngModel)]="resetFecha"
+                (blur)="tocar('rfecha')" [attr.aria-invalid]="ver('rfecha', 'reset') && !!errorFecha"
+                [attr.aria-describedby]="ver('rfecha', 'reset') && errorFecha ? 'kafka-err-rfecha' : null" />
+              @if (ver('rfecha', 'reset') && errorFecha) { <small class="field-error" id="kafka-err-rfecha">{{ errorFecha }}</small> }</label>
           }
         </div>
         <label class="check"><input type="checkbox" name="crearGrupo" [(ngModel)]="resetCrearGrupo" />
-          Crear el grupo si no existe (crearSiNoExiste)</label>
+          Crear el grupo si aún no existe</label>
         <div class="acciones">
-          <button type="submit" class="btn btn-primary" [disabled]="procesando || !resetTopico"><app-icon name="refresh" [size]="18" />Resetear offsets</button>
-          <button type="button" class="btn btn-danger" (click)="eliminarGrupo()" [disabled]="procesando"><app-icon name="trash" [size]="18" />Eliminar grupo</button>
+          <button type="submit" class="btn btn-primary" [disabled]="procesando || !resetTopico || grupoActivo || resetConErrores"
+            [attr.aria-busy]="accionEnCurso() === 'reset' || null"
+            [attr.aria-describedby]="grupoActivo ? 'kafka-nota-grupo-activo' : (!topicosDelGrupo.length ? 'kafka-nota-sin-offsets' : null)">
+            @if (accionEnCurso() === 'reset') { <span class="spinner" aria-hidden="true"></span>Reseteando… } @else { <app-icon name="refresh" [size]="18" />Resetear offsets }</button>
+          <button type="button" class="btn btn-danger" (click)="eliminarGrupo()" [disabled]="procesando || grupoActivo"
+            [attr.aria-busy]="accionEnCurso() === 'eliminarGrupo' || null"
+            [attr.aria-describedby]="grupoActivo ? 'kafka-nota-grupo-activo' : null">
+            @if (accionEnCurso() === 'eliminarGrupo') { <span class="spinner" aria-hidden="true"></span>Eliminando… } @else { <app-icon name="trash" [size]="18" />Eliminar grupo }</button>
         </div>
       </form>
     </div>

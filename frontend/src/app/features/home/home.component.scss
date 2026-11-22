@@ -56,3 +56,4 @@ h3{font-size:1.1rem}
 .go{margin-top:var(--space-3);font-weight:700;color:var(--green-700)}
 @media (max-width:900px){.hero-grid{grid-template-columns:1fr}}
 @media (max-width:560px){.hero{padding-top:96px}.hero-mini{flex-direction:column;align-items:flex-start;padding:var(--space-5)}.actions .btn{width:100%;white-space:normal}.top .btn{padding-inline:var(--space-4)}}
+.girando{animation:girar 1s linear infinite}@keyframes girar{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.girando{animation:none}}
