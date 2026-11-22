@@ -9,30 +9,38 @@
         </p>
       </div>
     </div>
-    <span class="contador">{{ reportes.length }} {{ reportes.length === 1 ? 'reporte' : 'reportes' }}</span>
+    @if (!cargando && !errorCarga) {
+      <span class="contador">{{ reportes.length }} {{ reportes.length === 1 ? 'reporte' : 'reportes' }}</span>
+    }
   </header>
-
-  @if (error) {
-    <div class="alert alert-warn" role="alert"><app-icon name="alert" /> <span>{{ error }}</span></div>
-  }
-  @if (mensajeOk) {
-    <div class="alert alert-ok" role="status"><app-icon name="check-circle" /> <span>{{ mensajeOk }}</span></div>
-  }
 
   <div class="layout" [class.con-form]="puedeCrear">
     <!-- Lista de reportes -->
     <section class="card lista" aria-labelledby="titulo-lista">
       <h2 id="titulo-lista" class="card-title"><app-icon name="inbox" /> Reportes registrados</h2>
-      @if (cargando) {
-        <p class="loading" role="status" aria-live="polite"><app-icon name="clock" /> Cargando reportes...</p>
+      @if (cargando && reportes.length === 0) {
+        <p class="loading" role="status" aria-live="polite"><app-icon name="clock" /> Cargando reportes…</p>
+      } @else if (errorCarga && reportes.length === 0) {
+        <div class="vacio error-carga">
+          <span class="icon-chip" aria-hidden="true"><app-icon name="alert" [size]="28" /></span>
+          <p class="vacio-titulo">No pudimos cargar tus reportes.</p>
+          <p class="muted">{{ errorCarga }}</p>
+          <button type="button" class="btn btn-outline btn-sm" (click)="cargarReportes()"><app-icon name="refresh" /> Reintentar</button>
+        </div>
       } @else if (reportes.length === 0) {
-        <div class="vacio" role="status">
+        <div class="vacio">
           <span class="icon-chip" aria-hidden="true"><app-icon name="sprout" [size]="28" /></span>
           <p class="vacio-titulo">Todavía no hay reportes registrados.</p>
-          <p class="muted">{{ puedeCrear ? 'Cuando veas un problema en una plaza o parque, repórtalo con el formulario.' : 'Los nuevos reportes ciudadanos aparecerán aquí.' }}</p>
+          @if (puedeCrear) {
+            <p class="muted">Cuando veas un problema en una plaza o parque, cuéntanoslo y sigue aquí su avance.</p>
+            <button type="button" class="btn btn-primary btn-sm" (click)="irAlFormulario()"><app-icon name="plus" /> Reportar un problema</button>
+          } @else {
+            <p class="muted">Los reportes nuevos aparecerán aquí; recarga para ver los últimos.</p>
+            <button type="button" class="btn btn-outline btn-sm" (click)="cargarReportes()"><app-icon name="refresh" /> Recargar</button>
+          }
         </div>
       } @else {
-        <div class="table-wrap">
+        <div class="table-wrap" [attr.aria-busy]="cargando">
           <table class="data tabla-reportes" role="table">
             <caption class="sr-only">Listado de reportes con su área verde, categoría, descripción y estado</caption>
             <thead role="rowgroup">
@@ -61,7 +69,9 @@
                   @if (esAdmin) {
                     <td role="cell" data-label="Ciudadano">{{ reporte.ciudadanoNombre }}</td>
                     <td role="cell" data-label="Cambiar estado">
-                      <select [ngModel]="reporte.estado" (ngModelChange)="cambiarEstado(reporte, $event)"
+                      <select #sel [ngModel]="reporte.estado" (ngModelChange)="cambiarEstado(reporte, $event, sel)"
+                              [disabled]="actualizandoId !== null"
+                              [attr.aria-busy]="actualizandoId === reporte.id"
                               [attr.aria-label]="'Cambiar estado del reporte ' + reporte.id">
                         @for (estado of estados; track estado) {
                           <option [value]="estado">{{ etiquetaEstado(estado) }}</option>
@@ -84,10 +94,12 @@
 
         <div class="field">
           <label for="rep-area"><span>Área verde</span></label>
-          <select id="rep-area" name="areaVerde" [(ngModel)]="nuevaAreaVerdeId" #area="ngModel" required
-                  [attr.aria-describedby]="area.invalid && (area.touched || f.submitted) ? 'rep-area-ayuda rep-area-error' : 'rep-area-ayuda'"
-                  [attr.aria-invalid]="area.invalid && (area.touched || f.submitted)">
-            <option [ngValue]="null">Selecciona una plaza o parque</option>
+          <select id="rep-area" name="areaVerde" [(ngModel)]="nuevaAreaVerdeId" #area="ngModel" #areaEl required
+                  (ngModelChange)="errorServidorArea = ''"
+                  [disabled]="!!motivoAreas"
+                  [attr.aria-describedby]="ids('rep-area-ayuda', !!motivoAreas && 'rep-area-motivo', area.invalid && (area.touched || f.submitted) && 'rep-area-error', !!errorServidorArea && 'rep-area-servidor')"
+                  [attr.aria-invalid]="(area.invalid && (area.touched || f.submitted)) || !!errorServidorArea">
+            <option [ngValue]="null">{{ cargandoAreas ? 'Cargando áreas…' : 'Selecciona una plaza o parque' }}</option>
             @for (a of areasVerdes; track a.id) {
               <option [ngValue]="a.id">{{ a.nombre }} · {{ a.ubicacion }}</option>
             }
@@ -95,6 +107,19 @@
           <small id="rep-area-ayuda" class="ayuda">Elige el lugar donde viste el problema.</small>
           @if (area.invalid && (area.touched || f.submitted)) {
             <small id="rep-area-error" class="error" role="alert"><app-icon name="alert-octagon" [size]="16" /> Selecciona un área verde.</small>
+          }
+          @if (errorServidorArea) {
+            <small id="rep-area-servidor" class="error" role="alert"><app-icon name="alert-octagon" [size]="16" /> {{ errorServidorArea }}</small>
+          }
+          @if (motivoAreas) {
+            <div class="motivo">
+              <small id="rep-area-motivo" [class.error]="errorAreas" [class.ayuda]="!errorAreas">
+                <app-icon [name]="cargandoAreas ? 'clock' : 'info'" [size]="16" /> {{ motivoAreas }}
+              </small>
+              @if (errorAreas) {
+                <button type="button" class="btn btn-outline btn-sm" (click)="cargarAreas()"><app-icon name="refresh" /> Reintentar</button>
+              }
+            </div>
           }
         </div>
 
@@ -112,17 +137,31 @@
 
         <div class="field">
           <label for="rep-desc"><span>Descripción</span></label>
-          <textarea id="rep-desc" name="descripcion" [(ngModel)]="nuevaDescripcion" #desc="ngModel" rows="4"
-                    placeholder="Ej.: basurero desbordado junto a los juegos" required
-                    [attr.aria-describedby]="desc.invalid && (desc.touched || f.submitted) ? 'rep-desc-ayuda rep-desc-error' : 'rep-desc-ayuda'"
-                    [attr.aria-invalid]="desc.invalid && (desc.touched || f.submitted)"></textarea>
-          <small id="rep-desc-ayuda" class="ayuda">Cuenta qué viste y dónde exactamente, para que el equipo lo encuentre rápido.</small>
+          <textarea id="rep-desc" name="descripcion" [(ngModel)]="nuevaDescripcion" #desc="ngModel" #descEl rows="4"
+                    placeholder="Ej.: basurero desbordado junto a los juegos" required pattern="[\s\S]*\S[\s\S]*"
+                    [maxlength]="maxDescripcion"
+                    (ngModelChange)="errorServidorDesc = ''"
+                    [attr.aria-describedby]="ids('rep-desc-ayuda', desc.invalid && (desc.touched || f.submitted) && 'rep-desc-error', !!errorServidorDesc && 'rep-desc-servidor')"
+                    [attr.aria-invalid]="(desc.invalid && (desc.touched || f.submitted)) || !!errorServidorDesc"></textarea>
+          <small id="rep-desc-ayuda" class="ayuda">
+            Cuenta qué viste y dónde exactamente, para que el equipo lo encuentre rápido.
+            <span class="conteo">{{ nuevaDescripcion.length }}/{{ maxDescripcion }} caracteres</span>
+          </small>
           @if (desc.invalid && (desc.touched || f.submitted)) {
             <small id="rep-desc-error" class="error" role="alert"><app-icon name="alert-octagon" [size]="16" /> Describe el problema.</small>
           }
+          @if (errorServidorDesc) {
+            <small id="rep-desc-servidor" class="error" role="alert"><app-icon name="alert-octagon" [size]="16" /> {{ errorServidorDesc }}</small>
+          }
         </div>
 
-        <button type="submit" class="btn btn-primary btn-block"><app-icon name="arrow-right" /> Enviar reporte</button>
+        <button type="submit" class="btn btn-primary btn-block"
+                [disabled]="enviando || !!motivoAreas"
+                [attr.aria-busy]="enviando"
+                [attr.aria-describedby]="motivoAreas ? 'rep-area-motivo' : null">
+          <app-icon [name]="enviando ? 'refresh' : 'arrow-right'" [class.girando]="enviando" />
+          {{ enviando ? 'Enviando…' : 'Enviar reporte' }}
+        </button>
       </form>
     }
   </div>

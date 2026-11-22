@@ -5,7 +5,7 @@
       <h1 id="titulo-metricas">Métricas en tiempo real</h1>
       <p class="muted">Agregadas por ms-metricas a partir de los tópicos Kafka de reportes y mantenimientos.</p>
     </div>
-    <span class="conexion" [ngClass]="'conexion-' + modo()" role="status" aria-live="polite">
+    <span class="conexion" [ngClass]="'conexion-' + modo()" [title]="ayudaModo()" role="status" aria-live="polite">
       <span class="live-dot" aria-hidden="true"></span><span class="sr-only">Conexión: </span>{{ etiquetaModo() }}
     </span>
   </header>
@@ -13,26 +13,27 @@
   @if (modo() === 'desconectado') {
     <div class="alert alert-warn" role="alert">
       <app-icon name="plug" [size]="20" />
-      <span>Sin conexión con ms-metricas. Se sigue reintentando; se muestran los últimos datos recibidos.</span>
+      <span>Sin conexión con el servicio de métricas. Seguimos reintentando y te avisaremos al recuperarla; mientras, se muestran los últimos datos recibidos.</span>
     </div>
   }
 
   <!-- ===== KPIs ===== -->
   <h2 class="sr-only">Indicadores principales</h2>
-  <div class="kpis">
+  <div class="kpis" [attr.aria-busy]="cargandoDatos()">
+    @if (cargandoDatos()) { <p class="sr-only">Cargando indicadores…</p> }
     <div class="card kpi"><span class="icon-chip teal"><app-icon name="activity" /></span>
-      <div><strong [appCountUp]="resumen()?.eventosPorMinuto" [countUpDuration]="0.5"></strong><span>Eventos / min</span></div></div>
+      <div><strong [class.esq]="cargandoDatos()" [appCountUp]="resumen()?.eventosPorMinuto" [countUpDuration]="0.5"></strong><span>Eventos / min</span></div></div>
     <div class="card kpi"><span class="icon-chip"><app-icon name="database" /></span>
-      <div><strong [appCountUp]="resumen()?.totalEventosProcesados" [countUpDuration]="0.5"></strong><span>Total procesados</span>
-        <small class="muted">{{ resumen()?.eventosReportes ?? 0 }} reportes · {{ resumen()?.eventosMantenimientos ?? 0 }} mant.</small></div></div>
+      <div><strong [class.esq]="cargandoDatos()" [appCountUp]="resumen()?.totalEventosProcesados" [countUpDuration]="0.5"></strong><span>Total procesados</span>
+        @if (resumen(); as r) { <small class="muted">{{ r.eventosReportes }} reportes · {{ r.eventosMantenimientos }} mant.</small> }</div></div>
     <div class="card kpi"><span class="icon-chip sun"><app-icon name="clipboard-list" /></span>
-      <div><strong [appCountUp]="cantidad(resumen()?.reportesPorEstado, 'PENDIENTE')"></strong><span>Reportes pendientes</span></div></div>
+      <div><strong [class.esq]="cargandoDatos()" [appCountUp]="cantidad(resumen()?.reportesPorEstado, 'PENDIENTE')"></strong><span>Reportes pendientes</span></div></div>
     <div class="card kpi"><span class="icon-chip violet"><app-icon name="wrench" /></span>
-      <div><strong [appCountUp]="resumen()?.mantenimientosEnCurso"></strong><span>Mantenimientos en curso</span></div></div>
+      <div><strong [class.esq]="cargandoDatos()" [appCountUp]="resumen()?.mantenimientosEnCurso"></strong><span>Mantenimientos en curso</span></div></div>
     <div class="card kpi"><span class="icon-chip"><app-icon name="clock" /></span>
-      <div><strong>{{ formatoDuracion(resumen()?.tiempoPromedioResolucionSegundos) }}</strong><span>Resolución promedio</span></div></div>
+      <div><strong [class.esq]="cargandoDatos()">{{ cargandoDatos() ? '' : formatoDuracion(resumen()?.tiempoPromedioResolucionSegundos) }}</strong><span>Resolución promedio</span></div></div>
     <div class="card kpi"><span class="icon-chip red"><app-icon name="skull" /></span>
-      <div><strong [appCountUp]="resumen()?.eventosDlt"></strong><span>Enviados a DLT</span>
+      <div><strong [class.esq]="cargandoDatos()" [appCountUp]="resumen()?.eventosDlt"></strong><span>Enviados a DLT</span>
         <small class="muted">rechazados por metricas-tiempo-real</small></div></div>
   </div>
 
@@ -94,24 +95,24 @@
   <div class="columnas">
     <div class="card">
       <h2 class="card-title"><app-icon name="bar-chart" /> Reportes por estado</h2>
-      <ul class="barras">
+      <ul class="barras" [attr.aria-busy]="cargandoDatos()">
         @for (b of barrasEstado(); track b.clave) {
           <li class="barra-row">
             <span class="etq"><span class="pto" [style.background]="colorEstado(b.clave)" aria-hidden="true"></span>{{ b.label }}</span>
             <span class="barra-track" aria-hidden="true"><span class="barra-fill" [style.background]="colorEstado(b.clave)" [style.transform]="escalaBarra(b.pct)"></span></span>
-            <strong>{{ b.total }} <small class="muted">({{ b.pct }}%)</small></strong>
+            <strong [class.esq]="cargandoDatos()">{{ b.total }} <small class="muted">({{ b.pct }}%)</small></strong>
           </li>
         }
       </ul>
     </div>
     <div class="card">
       <h2 class="card-title"><app-icon name="tag" /> Reportes por categoría</h2>
-      <ul class="barras">
+      <ul class="barras" [attr.aria-busy]="cargandoDatos()">
         @for (b of barrasCategoria(); track b.clave) {
           <li class="barra-row">
             <span class="etq">{{ b.label }}</span>
             <span class="barra-track" aria-hidden="true"><span class="barra-fill" [style.transform]="escalaBarra(b.pct)"></span></span>
-            <strong>{{ b.total }} <small class="muted">({{ b.pct }}%)</small></strong>
+            <strong [class.esq]="cargandoDatos()">{{ b.total }} <small class="muted">({{ b.pct }}%)</small></strong>
           </li>
         }
       </ul>
@@ -140,7 +141,10 @@
               <td class="muted">{{ a.actualizadoEn | date: 'HH:mm:ss' }}</td>
             </tr>
           } @empty {
-            <tr><td class="empty" colspan="8">Aún no llegan eventos.</td></tr>
+            <tr><td class="empty" colspan="8">
+              <p>Aún no llegan eventos. Aparecerán aquí cuando se creen reportes o mantenimientos, o puedes generar datos de prueba con el simulador.</p>
+              <button type="button" class="btn btn-outline" (click)="irAlSimulador()"><app-icon name="flask" [size]="16" />Ir al simulador</button>
+            </td></tr>
           }
         </tbody>
       </table>
@@ -148,57 +152,104 @@
   </div>
 
   <!-- ===== Simulador ===== -->
-  <div class="card">
-    <h2 class="card-title"><app-icon name="flask" /> Simulador de eventos</h2>
+  <div class="card" id="simulador">
+    <h2 class="card-title" id="simulador-titulo" tabindex="-1"><app-icon name="flask" /> Simulador de eventos</h2>
     @if (!simuladorDisponible()) {
-      <p class="alert alert-warn" role="status"><app-icon name="plug" [size]="20" />
-        <span>El simulador no responde (ms-metricas caído o simulador deshabilitado).</span></p>
+      <div class="alert alert-warn" role="alert" id="motivo-no-disponible">
+        <app-icon name="plug" [size]="20" />
+        <div>
+          <p>El simulador no está disponible en este momento. Seguimos reintentando automáticamente; si persiste,
+            revisa que el servicio de métricas esté activo.</p>
+          <small class="muted">{{ causaNoDisponible() === 'deshabilitado' ? 'ms-metricas responde, pero el simulador está deshabilitado (404/503).' : 'ms-metricas no responde a GET /api/metricas/simulador.' }}</small>
+        </div>
+        <button type="button" class="btn btn-outline" (click)="reintentarAhora()" [disabled]="reintentando()">
+          <app-icon name="refresh" [size]="16" [class.girando]="reintentando()" />{{ reintentando() ? 'Reintentando…' : 'Reintentar ahora' }}</button>
+      </div>
     } @else {
       <p class="muted">
         Publica eventos sintéticos en <code>areasverdes.reportes.eventos</code> y <code>areasverdes.mantenimientos.eventos</code>
         (origen "simulador").
       </p>
-      @if (simulador()?.activo) {
-        <p class="activo" role="status"><span class="live-dot" aria-hidden="true"></span>
-          En ejecución: {{ simulador()?.eventosEnviados }} enviados a {{ simulador()?.eventosPorSegundo }} ev/s.</p>
-      }
-      <form class="sim" (ngSubmit)="iniciarSimulador()">
-        <fieldset>
-          <legend>Carga sintética</legend>
-          <label class="field"><span>Eventos por segundo</span>
-            <input type="number" name="eps" min="1" [max]="maxEventosPorSegundo()" [(ngModel)]="eventosPorSegundo" required />
-          </label>
-          <label class="field"><span>Duración (s)</span>
-            <input type="number" name="dur" min="1" max="3600" [(ngModel)]="duracionSegundos" required />
-          </label>
-          <div class="acciones">
-            <button type="submit" class="btn btn-primary" [disabled]="procesando() || simulador()?.activo">
-              <app-icon name="play" [size]="18" />Iniciar</button>
-            <button type="button" class="btn btn-outline" (click)="detenerSimulador()" [disabled]="procesando() || !simulador()?.activo">
-              <app-icon name="stop" [size]="18" />Detener</button>
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>Prueba de DLT</legend>
-          <label class="field"><span>Mensaje inválido</span>
-            <select name="tipoInvalido" [(ngModel)]="tipoInvalido">
-              @for (t of tiposInvalido; track t.valor) { <option [value]="t.valor">{{ t.label }}</option> }
-            </select>
-          </label>
-          <div class="acciones">
-            <button type="button" class="btn btn-danger" (click)="enviarInvalido()" [disabled]="procesando()">
-              <app-icon name="alert-octagon" [size]="18" />Enviar mensaje inválido</button>
-          </div>
-        </fieldset>
-      </form>
     }
-    @if (mensaje()) { <div class="alert alert-info" role="status"><app-icon name="info" [size]="20" /><span>{{ mensaje() }}</span></div> }
-    @if (error()) { <div class="alert" role="alert"><app-icon name="alert" [size]="20" /><span>{{ error() }}</span></div> }
+    @if (simulador()?.activo) {
+      <p class="activo"><span class="live-dot" aria-hidden="true"></span>
+        En ejecución: {{ simulador()?.eventosEnviados }} enviados a {{ simulador()?.eventosPorSegundo }} ev/s.</p>
+    }
+    <form class="sim" #sim="ngForm" (ngSubmit)="iniciarSimulador(sim)" novalidate>
+      <fieldset [disabled]="!simuladorDisponible()" [attr.aria-busy]="accionEnCurso() === 'iniciar' || accionEnCurso() === 'detener'"
+                [attr.aria-describedby]="simuladorDisponible() ? null : 'motivo-no-disponible'">
+        <legend>Carga sintética</legend>
+        <div class="field">
+          <label for="sim-eps"><span>Eventos por segundo</span></label>
+          <input id="sim-eps" type="number" name="eps" #eps="ngModel" min="1" [max]="maxEventosPorSegundo()" step="1"
+                 [(ngModel)]="eventosPorSegundo" required inputmode="numeric"
+                 [attr.aria-invalid]="eps.touched && eps.invalid"
+                 [attr.aria-describedby]="eps.touched && eps.invalid ? 'eps-hint eps-error' : 'eps-hint'" />
+          <small id="eps-hint" class="muted">Entre 1 y {{ maxEventosPorSegundo() }}</small>
+          @if (eps.touched && eps.invalid) {
+            <small id="eps-error" class="field-error"><app-icon name="alert" [size]="14" />Ingresa entre 1 y {{ maxEventosPorSegundo() }} eventos por segundo.</small>
+          }
+        </div>
+        <div class="field">
+          <label for="sim-dur"><span>Duración (s)</span></label>
+          <input id="sim-dur" type="number" name="dur" #dur="ngModel" min="1" [max]="maxDuracion" step="1"
+                 [(ngModel)]="duracionSegundos" required inputmode="numeric"
+                 [attr.aria-invalid]="dur.touched && dur.invalid"
+                 [attr.aria-describedby]="dur.touched && dur.invalid ? 'dur-hint dur-error' : 'dur-hint'" />
+          <small id="dur-hint" class="muted">Entre 1 y {{ maxDuracion }} s (1 hora)</small>
+          @if (dur.touched && dur.invalid) {
+            <small id="dur-error" class="field-error"><app-icon name="alert" [size]="14" />Ingresa una duración entre 1 y {{ maxDuracion }} segundos.</small>
+          }
+        </div>
+        <div class="acciones">
+          <button type="submit" class="btn btn-primary js-iniciar" [disabled]="procesando() || simulador()?.activo"
+                  [attr.aria-describedby]="simulador()?.activo ? 'motivo-iniciar' : (sim.submitted && sim.invalid ? 'motivo-corregir' : null)">
+            @if (accionEnCurso() === 'iniciar') { <app-icon name="refresh" [size]="18" class="girando" />Iniciando… }
+            @else { <app-icon name="play" [size]="18" />Iniciar }</button>
+          <button type="button" class="btn btn-outline js-detener" (click)="detenerSimulador()" [disabled]="procesando() || !simulador()?.activo"
+                  [attr.aria-describedby]="simulador()?.activo ? null : 'motivo-detener'">
+            @if (accionEnCurso() === 'detener') { <app-icon name="refresh" [size]="18" class="girando" />Deteniendo… }
+            @else { <app-icon name="stop" [size]="18" />Detener }</button>
+        </div>
+        @if (simuladorDisponible()) {
+          @if (simulador()?.activo) {
+            <small id="motivo-iniciar" class="motivo muted">Ya hay una simulación en curso; detenla para iniciar otra.</small>
+          } @else {
+            <small id="motivo-detener" class="motivo muted">No hay ninguna simulación en curso.</small>
+          }
+          @if (sim.submitted && sim.invalid && !simulador()?.activo) {
+            <small id="motivo-corregir" class="motivo field-error">Corrige los campos marcados.</small>
+          }
+        }
+      </fieldset>
+      <fieldset [disabled]="!simuladorDisponible()" [attr.aria-busy]="accionEnCurso() === 'invalido'"
+                [attr.aria-describedby]="simuladorDisponible() ? null : 'motivo-no-disponible'">
+        <legend>Prueba de mensajes rechazados</legend>
+        <div class="field">
+          <label for="sim-invalido"><span>Mensaje inválido</span></label>
+          <select id="sim-invalido" name="tipoInvalido" [(ngModel)]="tipoInvalido">
+            @for (t of tiposInvalido; track t.valor) { <option [value]="t.valor">{{ t.label }}</option> }
+          </select>
+        </div>
+        <div class="acciones">
+          <button type="button" class="btn btn-danger js-invalido" (click)="enviarInvalido()" [disabled]="procesando()">
+            @if (accionEnCurso() === 'invalido') { <app-icon name="refresh" [size]="18" class="girando" />Enviando… }
+            @else { <app-icon name="alert-octagon" [size]="18" />Enviar mensaje inválido }</button>
+        </div>
+        @if (ultimoInvalido(); as r) {
+          <details class="alt tecnico">
+            <summary>Detalle técnico del último envío</summary>
+            <p class="muted">{{ r.mensaje }}</p>
+            <p class="muted">Publicado en <code>{{ r.topico }}</code> (tipo <code>{{ r.tipo }}</code>); destino esperado <code>{{ r.topicoDltEsperado }}</code>.</p>
+          </details>
+        }
+      </fieldset>
+    </form>
   </div>
 
   <!-- ===== Últimos mensajes en DLT ===== -->
   <div class="card">
-    <h2 class="card-title"><app-icon name="skull" /> Últimos mensajes en DLT <span class="muted sub">· leídos por el grupo metricas-dlt</span></h2>
+    <h2 class="card-title"><app-icon name="skull" /> Últimos mensajes rechazados <span class="muted sub">· DLT, leídos por el grupo metricas-dlt</span></h2>
     @if (dltPorGrupo().length) {
       <p class="muted dlt-grupos">Rechazados por grupo:
         @for (g of dltPorGrupo(); track g.grupo) { <span class="badge badge-error"><app-icon name="alert-octagon" [size]="14" /><code>{{ g.grupo }}</code> {{ g.total }}</span> }

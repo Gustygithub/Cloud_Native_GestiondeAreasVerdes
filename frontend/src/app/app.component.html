@@ -38,11 +38,12 @@
           <div class="avatar" aria-hidden="true">{{ iniciales }}</div>
           <div class="user-info">
             <strong>{{ auth.displayName || 'Usuario' }}</strong>
-            <small>{{ auth.roles.join(', ') || 'sin rol' }}</small>
+            <small>{{ auth.etiquetaRol }}</small>
           </div>
         </div>
-        <button type="button" class="btn btn-block salir" (click)="logout()">
-          <app-icon name="log-out" [size]="18" /> Cerrar sesión
+        <button type="button" class="btn btn-block salir" (click)="logout()"
+                [disabled]="saliendo()" [attr.aria-busy]="saliendo()">
+          <app-icon name="log-out" [size]="18" /> {{ saliendo() ? 'Cerrando sesión…' : 'Cerrar sesión' }}
         </button>
         <p class="pie">Municipalidad · Plataforma ciudadana</p>
       </div>
@@ -72,3 +73,18 @@
   <!-- Sin sesión: landing a pantalla completa -->
   <router-outlet></router-outlet>
 }
+
+<!-- Notificaciones globales (NotificacionesService). Una sola instancia, fuera del shell para
+     que también se vean en la landing. Estilos con tokens en styles.scss (§ Notificaciones). -->
+<ngx-sonner-toaster appToasterAccesible
+  [position]="posicionToaster()"
+  [richColors]="true"
+  [closeButton]="true"
+  [duration]="4000"
+  [visibleToasts]="3"
+  theme="light">
+  <app-icon success-icon name="check-circle" [size]="20" />
+  <app-icon error-icon name="alert-octagon" [size]="20" />
+  <app-icon warning-icon name="alert" [size]="20" />
+  <app-icon info-icon name="info" [size]="20" />
+</ngx-sonner-toaster>

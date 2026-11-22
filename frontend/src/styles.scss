@@ -6,6 +6,11 @@
    Nature green). Fuente de verdad: design-system/areas-verdes-ciudadanas/MASTER.md
    ============================================================ */
 
+/* CDK: posicionamiento de overlays (Dialog de ConfirmacionService) y la región oculta del LiveAnnouncer. */
+@use '@angular/cdk' as cdk;
+@include cdk.overlay();
+@include cdk.a11y-visually-hidden();
+
 :root {
   /* ---- Marca: escala verde bosque (contraste AA sobre blanco desde 600) ---- */
   --green-950: #052e16;
@@ -371,6 +376,68 @@ table.data code, code.mono {
 ::view-transition-new(contenido) { animation: vt-entrada var(--dur-slow) var(--ease-out) 60ms both; }
 @keyframes vt-salida { to { opacity: 0; transform: translateY(-6px); } }
 @keyframes vt-entrada { from { opacity: 0; transform: translateY(10px); } }
+
+/* ---------- Notificaciones (ngx-sonner, ver shared/feedback) ---------- */
+/* Colores de estado del sistema (todos AA ≥ 4.5:1 texto/fondo) y tipografía de la marca. */
+ngx-sonner-toaster {
+  --ngx-sonner-font-family: var(--font-body);
+  --ngx-sonner-border-radius: var(--radius-sm);
+  --ngx-sonner-toast-normal-background: var(--surface);
+  --ngx-sonner-toast-normal-border-color: var(--line-strong);
+  --ngx-sonner-toast-normal-color: var(--ink);
+  --ngx-sonner-toast-success-background: var(--st-resuelto-bg);
+  --ngx-sonner-toast-success-border: var(--green-300);
+  --ngx-sonner-toast-success-color: var(--st-resuelto);
+  --ngx-sonner-toast-error-background: var(--st-error-bg);
+  --ngx-sonner-toast-error-border: #fca5a5;
+  --ngx-sonner-toast-error-color: var(--st-error);
+  --ngx-sonner-toast-warning-background: var(--st-pendiente-bg);
+  --ngx-sonner-toast-warning-border: #fcd34d;
+  --ngx-sonner-toast-warning-color: var(--st-pendiente);
+  --ngx-sonner-toast-info-background: var(--st-info-bg);
+  --ngx-sonner-toast-info-border: #5eead4;
+  --ngx-sonner-toast-info-color: var(--st-info);
+  --ngx-sonner-toast-close-button-background: var(--surface);
+  --ngx-sonner-toast-close-button-color: var(--ink);
+  --ngx-sonner-toast-close-button-border: 1px solid var(--line-strong);
+  --ngx-sonner-toast-close-button-hover-background: var(--surface-2);
+  --ngx-sonner-toast-focus-box-shadow: 0 0 0 3px var(--color-ring);
+}
+ngx-sonner-toaster [data-sonner-toast][data-styled=true] {
+  font-size: .9375rem;
+  line-height: 1.45;
+  padding: var(--space-4);
+  gap: var(--space-3);
+  box-shadow: var(--shadow);
+}
+ngx-sonner-toaster [data-sonner-toast] [data-title] {
+  font-family: var(--font-head);
+  font-weight: 600;
+}
+ngx-sonner-toaster [data-sonner-toast] [data-description] { font-size: .875rem; }
+ngx-sonner-toaster [data-sonner-toast] [data-icon] { width: 20px; height: 20px; }
+/* Botón cerrar: objetivo mínimo 24×24 (WCAG 2.2 AA). */
+ngx-sonner-toaster [data-sonner-toast] [data-close-button] { width: 24px; height: 24px; }
+ngx-sonner-toaster [data-sonner-toast] [data-close-button]:focus-visible { outline: 3px solid var(--color-ring); outline-offset: 2px; }
+/* Botón de acción ("Reintentar", "Deshacer") con el primario del sistema. */
+ngx-sonner-toaster [data-sonner-toast] [data-button] {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-body);
+  font-weight: 700;
+  font-size: .8125rem;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+ngx-sonner-toaster [data-sonner-toast][data-type=error] [data-button] { background: var(--color-destructive); color: var(--color-on-destructive); }
+
+/* ---------- Diálogos (ConfirmacionService, @angular/cdk/dialog) ---------- */
+.dialogo-fondo {
+  background: rgba(5, 46, 22, 0.55);
+  backdrop-filter: blur(2px);
+}
+.dialogo-panel { max-width: calc(100vw - 2 * var(--space-4)); }
 
 /* ---------- Accesibilidad (estilo "Accessible & Ethical") ---------- */
 .sr-only {

@@ -3,8 +3,9 @@
     <h2 class="card-title"><app-icon name="inbox" />Mensajería <span class="muted tag">RabbitMQ</span></h2>
     <div class="acciones">
       @if (simulacionDisponible) {
-        <label class="switch" [class.on]="simulacionActiva" title="Solo perfil local del backend">
-          <input type="checkbox" [checked]="simulacionActiva" (change)="toggleSimulacion()" />
+        <label class="switch" [class.on]="simulacionActiva" [class.bloqueado]="togglingSimulacion" title="Solo perfil local del backend">
+          <input type="checkbox" [checked]="simulacionActiva" (change)="toggleSimulacion($event)"
+                 [disabled]="togglingSimulacion" [attr.aria-busy]="togglingSimulacion" />
           <span class="pista"><span class="perilla"></span></span>
           <span>Simular falla</span>
         </label>
@@ -20,14 +21,13 @@
     </div>
   </div>
 
-  @if (error) {
-    <div class="alert" role="alert"><app-icon name="alert" /><span>{{ error }}</span></div>
-  }
   @if (errorCarga) {
-    <div class="alert" role="alert"><app-icon name="alert" /><span>{{ errorCarga }}</span></div>
-  }
-  @if (info) {
-    <div class="alert alert-info" role="status"><app-icon name="info" /><span>{{ info }}</span></div>
+    <div class="alert" role="alert">
+      <app-icon name="alert" /><span class="alert-txt">{{ errorCarga }}</span>
+      <button type="button" class="btn btn-outline btn-sm" (click)="actualizar()" [disabled]="cargando">
+        <app-icon name="refresh" [size]="16" />Reintentar
+      </button>
+    </div>
   }
 
   <!-- ===== Alertas activas ===== -->
@@ -42,7 +42,7 @@
   <h3 class="sub"><app-icon name="layers" [size]="18" />Estado de colas</h3>
   <p class="sr-only" role="status">{{ resumenColas }}</p>
   <div class="table-wrap">
-    <table class="data">
+    <table class="data" [attr.aria-busy]="cargando">
       <caption class="sr-only">Estado de las colas de RabbitMQ</caption>
       <thead>
         <tr><th>Cola</th><th>Tipo</th><th>Mensajes</th><th>Consumidores</th></tr>
@@ -56,7 +56,11 @@
             <td>{{ cola.consumidores }}</td>
           </tr>
         } @empty {
-          <tr><td class="empty" colspan="4">Sin datos de colas.</td></tr>
+          <tr><td class="empty" colspan="4">
+            @if (cargando) { Cargando colas… }
+            @else if (errorCarga) { No se pudo leer RabbitMQ. Pulsa Actualizar para reintentar. }
+            @else { Sin datos de colas. }
+          </td></tr>
         }
       </tbody>
     </table>
@@ -69,10 +73,19 @@
   <div class="cabecera sub-cabecera">
     <h3 class="sub"><app-icon name="alert-octagon" [size]="18" />Mensajes fallidos (DLQ) <span class="muted">· {{ cantidadDlq }}</span></h3>
     <div class="acciones">
-      <button class="btn btn-primary" (click)="reprocesarTodos()" [disabled]="ocupado || !hayMensajesDlq"><app-icon name="send" [size]="16" />Reprocesar todos</button>
-      <button class="btn btn-outline btn-peligro" (click)="purgar()" [disabled]="ocupado || !hayMensajesDlq"><app-icon name="trash" [size]="16" />Purgar</button>
+      <button class="btn btn-primary" (click)="reprocesarTodos()" [disabled]="ocupado || !hayMensajesDlq"
+              [attr.aria-busy]="accion === 'reprocesar'" [attr.aria-describedby]="motivoDlq ? 'motivo-dlq' : null">
+        <app-icon name="send" [size]="16" />{{ accion === 'reprocesar' ? 'Reprocesando…' : 'Reprocesar todos' }}
+      </button>
+      <button class="btn btn-outline btn-peligro" (click)="purgar()" [disabled]="ocupado || !hayMensajesDlq"
+              [attr.aria-busy]="accion === 'purgar'" [attr.aria-describedby]="motivoDlq ? 'motivo-dlq' : null">
+        <app-icon name="trash" [size]="16" />{{ accion === 'purgar' ? 'Purgando…' : 'Purgar' }}
+      </button>
     </div>
   </div>
+  @if (motivoDlq) {
+    <p id="motivo-dlq" class="muted nota motivo">{{ motivoDlq }}</p>
+  }
   <div class="table-wrap">
     <table class="data">
       <caption class="sr-only">Mensajes en la cola de mensajes fallidos</caption>
@@ -108,11 +121,15 @@
       <button class="btn btn-ghost" (click)="actualizarOutbox()" [disabled]="cargandoOutbox" [attr.aria-busy]="cargandoOutbox">
         <app-icon name="refresh" [size]="16" [class.gira]="cargandoOutbox" />{{ cargandoOutbox ? 'Actualizando…' : 'Actualizar' }}
       </button>
-      <button class="btn btn-outline" (click)="reintentarFallidosOutbox()" [disabled]="ocupado || totalFallidosOutbox === 0">
-        <app-icon name="send" [size]="16" />Reintentar fallidos
+      <button class="btn btn-outline" (click)="reintentarFallidosOutbox()" [disabled]="ocupado || totalFallidosOutbox === 0"
+              [attr.aria-busy]="accion === 'reintentar'" [attr.aria-describedby]="motivoOutbox ? 'motivo-outbox' : null">
+        <app-icon name="send" [size]="16" />{{ accion === 'reintentar' ? 'Reintentando…' : 'Reintentar fallidos' }}
       </button>
     </div>
   </div>
+  @if (motivoOutbox) {
+    <p id="motivo-outbox" class="muted nota motivo">{{ motivoOutbox }}</p>
+  }
   <p class="muted nota ultima">
     Última actualización: {{ ultimaActualizacionOutbox ? (ultimaActualizacionOutbox | date:'HH:mm:ss') : '—' }}
     @if (autoActualizar) { <span>· se actualiza cada 5 s</span> }
@@ -126,7 +143,7 @@
           <span class="badge badge-fallido-ob">Fallidos {{ r.conteo.FALLIDO }}</span>
           <span class="badge badge-enviado-ob">Enviados {{ r.conteo.ENVIADO }}</span>
         } @else {
-          <span class="muted">no disponible</span>
+          <span class="muted" [title]="o.causa || 'Sin respuesta del servicio'">{{ o.servicio }} no respondió; se reintentará en el próximo refresco</span>
         }
       </div>
     }
@@ -135,7 +152,7 @@
     <p class="muted nota sin-pendientes"><app-icon name="check-circle" [size]="16" class="ok" /> Sin pendientes ni fallidos. Últimos enviados:</p>
   }
   <div class="table-wrap">
-    <table class="data">
+    <table class="data" [attr.aria-busy]="cargandoOutbox">
       <caption class="sr-only">Eventos del Outbox por servicio</caption>
       <thead>
         <tr><th>Servicio</th><th>#</th><th>Routing key</th><th>Agregado</th><th>Estado</th><th>Intentos</th><th>Último error</th><th>Creado</th><th>Enviado</th></tr>
@@ -154,7 +171,11 @@
             <td class="muted">{{ e.enviadoEn ? (e.enviadoEn | date:'HH:mm:ss') : '—' }}</td>
           </tr>
         } @empty {
-          <tr><td class="empty" colspan="9">Sin eventos recientes</td></tr>
+          <tr><td class="empty" colspan="9">
+            @if (cargandoOutbox && outboxes.length === 0) { Cargando Outbox… }
+            @else if (algunOutboxCaido) { Sin datos de un servicio: se reintentará en el próximo refresco. }
+            @else { Todo al día: no hay eventos pendientes ni fallidos. }
+          </td></tr>
         }
       </tbody>
     </table>

@@ -5,11 +5,15 @@ import { catchError, exhaustMap, filter, finalize, map, switchMap, takeUntil, ta
 import { EstadoCola, EstadoMensajeria, MensajeDlq, OutboxEvento, OutboxResumen, ServicioOutbox } from '../../../core/models/mensajeria.model';
 import { MensajeriaService } from '../../../core/services/mensajeria.service';
 import { IconComponent } from '../../../shared/icon/icon.component';
+import { ConfirmacionService, NotificacionesService, mensajeErrorBackend } from '../../../shared/feedback';
 
 /** Cada cuánto se refrescan colas, DLQ y Outbox con "Auto-actualizar" activado. */
 export const INTERVALO_AUTO_MS = 5000;
 
 type EventoOutboxFila = OutboxEvento & { servicio: ServicioOutbox };
+
+/** Acción del usuario en curso: define el texto "…ndo" de cada botón. */
+export type AccionMensajeria = 'reprocesar' | 'purgar' | 'reintentar';
 
 /** Sección "Mensajería" del Panel Admin: estado de colas, DLQ y simulación de fallas. */
 @Component({
@@ -25,13 +29,15 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
   conteoDlq: number | null = null;
   mensajesDlq: MensajeDlq[] = [];
 
-  /** Outbox de cada microservicio; resumen null = ese servicio no respondió. */
-  outboxes: { servicio: ServicioOutbox; resumen: OutboxResumen | null }[] = [];
+  /** Outbox de cada microservicio; resumen null = ese servicio no respondió (causa = detalle del error). */
+  outboxes: { servicio: ServicioOutbox; resumen: OutboxResumen | null; causa?: string }[] = [];
   readonly serviciosOutbox: ServicioOutbox[] = ['ms-areas', 'ms-reportes'];
 
   /** El toggle solo se muestra si el endpoint existe (perfil "local" del backend). */
   simulacionDisponible = false;
   simulacionActiva = false;
+  /** Cambio de la simulación en curso: bloquea el interruptor. */
+  togglingSimulacion = false;
 
   /** Refresco automático de colas, DLQ y Outbox (activado por defecto). */
   autoActualizar = true;
@@ -41,16 +47,17 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
   cargandoOutbox = false;
   ultimaActualizacionOutbox: Date | null = null;
 
-  /** Acción del usuario en curso (reprocesar, purgar, reintentar). */
-  ocupado = false;
-  info = '';
-  /** Error de una acción del usuario: el auto-refresco no lo borra. */
-  error = '';
+  /** Acción del usuario en curso (reprocesar, purgar, reintentar); su resultado se avisa con un toast. */
+  accion: AccionMensajeria | null = null;
+  get ocupado(): boolean { return this.accion !== null; }
   /** Error al cargar datos: se limpia en la siguiente carga correcta. */
   errorCarga = '';
 
   private readonly destruido$ = new Subject<void>();
+  private destruido = false;
   private readonly documento = inject(DOCUMENT);
+  private readonly notificaciones = inject(NotificacionesService);
+  private readonly confirmacion = inject(ConfirmacionService);
 
   private readonly etiquetasMotivo: Record<string, string> = {
     rejected: 'Rechazado', expired: 'Expirado (TTL)', maxlen: 'Cola llena'
@@ -80,6 +87,7 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destruido = true;
     this.destruido$.next();
     this.destruido$.complete();
   }
@@ -124,7 +132,7 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
       }),
       map(() => undefined),
       catchError(err => {
-        this.errorCarga = this.mensajeError(err);
+        this.errorCarga = `No se pudo leer el estado de la mensajería. ${this.detalleError(err)}`;
         return of(undefined);
       }),
       finalize(() => (this.cargando = false))
@@ -137,7 +145,7 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
     return forkJoin(this.serviciosOutbox.map(servicio =>
       this.mensajeriaService.outbox(servicio).pipe(
         map(resumen => ({ servicio, resumen: resumen as OutboxResumen | null })),
-        catchError(() => of({ servicio, resumen: null as OutboxResumen | null }))
+        catchError(err => of({ servicio, resumen: null as OutboxResumen | null, causa: this.detalleError(err, servicio) }))
       )
     )).pipe(
       tap(outboxes => {
@@ -157,45 +165,105 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
     this.autoActualizar = !this.autoActualizar;
   }
 
+  /** Reinyecta la DLQ en sus colas de origen (con confirmación: si la falla sigue activa, vuelven a fallar). */
   reprocesarTodos(): void {
-    this.ocupado = true;
-    this.mensajeriaService.reprocesar().subscribe({
-      next: (r) => {
-        this.info = `${r.reprocesados} mensaje(s) reprocesado(s)` + (r.omitidos ? `, ${r.omitidos} quedaron en la DLQ (ver log [DLQ]).` : '.');
-        this.ocupado = false;
-        this.actualizar();
-      },
-      error: (err) => { this.error = this.mensajeError(err); this.ocupado = false; }
-    });
-  }
-
-  purgar(): void {
+    if (this.ocupado) return;
     const total = this.cantidadDlq;
-    if (!confirm(`¿Eliminar definitivamente ${total} mensaje(s) de la DLQ? Esta acción no se puede deshacer.`)) {
-      return;
-    }
-    this.ocupado = true;
-    this.mensajeriaService.purgar().subscribe({
-      next: (r) => {
-        this.info = `${r.eliminados} mensaje(s) eliminado(s) de la DLQ.`;
-        this.ocupado = false;
-        this.actualizar();
-      },
-      error: (err) => { this.error = this.mensajeError(err); this.ocupado = false; }
-    });
+    this.confirmacion.confirmar({
+      titulo: 'Reprocesar DLQ',
+      mensaje: `Se reenviarán ${total} mensaje(s) a sus colas de origen.`
+        + (this.simulacionActiva ? ' La falla simulada está ACTIVA: volverán a fallar.' : ''),
+      textoConfirmar: 'Reprocesar',
+      icono: 'send'
+    }).pipe(
+      filter(Boolean),
+      switchMap(() => {
+        this.accion = 'reprocesar';
+        const id = this.notificaciones.cargando('Reprocesando…');
+        let resuelto = false;
+        return this.mensajeriaService.reprocesar().pipe(
+          tap({
+            next: (r) => {
+              resuelto = true;
+              if (r.omitidos > 0) {
+                this.notificaciones.advertencia('Reproceso parcial',
+                  `${r.reprocesados} reprocesado(s); ${r.omitidos} siguen en la DLQ; revisa la tabla de mensajes fallidos.`, { id });
+              } else {
+                this.notificaciones.exito(`${r.reprocesados} mensaje(s) reprocesado(s)`, undefined, { id });
+              }
+            },
+            error: (err) => {
+              resuelto = true;
+              this.notificaciones.error('No se pudo reprocesar la DLQ', this.detalleError(err), { id });
+            }
+          }),
+          finalize(() => {
+            if (!resuelto) this.notificaciones.cerrar(id);
+            this.accion = null;
+            if (!this.destruido) this.actualizar();
+          })
+        );
+      }),
+      takeUntil(this.destruido$)
+    ).subscribe({ error: () => undefined });
   }
 
+  /** Elimina la DLQ definitivamente: confirmación con el diálogo accesible (no window.confirm). */
+  purgar(): void {
+    if (this.ocupado) return;
+    const total = this.cantidadDlq;
+    this.confirmacion.confirmar({
+      titulo: 'Purgar la DLQ',
+      mensaje: `Se eliminarán definitivamente ${total} mensaje(s) fallidos. Esta acción no se puede deshacer.`,
+      textoConfirmar: 'Purgar',
+      iconoConfirmar: 'trash',
+      peligro: true
+    }).pipe(
+      filter(Boolean),
+      switchMap(() => {
+        this.accion = 'purgar';
+        return this.mensajeriaService.purgar().pipe(
+          this.notificaciones.seguir({
+            cargando: 'Purgando DLQ…',
+            exito: (r) => `${r.eliminados} mensaje(s) eliminado(s) de la DLQ`,
+            error: (e) => `No se pudo purgar la DLQ. ${this.detalleError(e)}`
+          }),
+          finalize(() => {
+            this.accion = null;
+            if (!this.destruido) this.actualizar();
+          })
+        );
+      }),
+      takeUntil(this.destruido$)
+    ).subscribe({ error: () => undefined });
+  }
+
+  /** Devuelve a PENDIENTE los FALLIDO de cada servicio y avisa si alguno no respondió. */
   reintentarFallidosOutbox(): void {
     const conFallidos = this.outboxes.filter(o => (o.resumen?.conteo.FALLIDO ?? 0) > 0);
-    if (conFallidos.length === 0) return;
-    this.ocupado = true;
+    if (conFallidos.length === 0 || this.ocupado) return;
+    this.accion = 'reintentar';
     forkJoin(conFallidos.map(o => this.mensajeriaService.reintentarFallidosOutbox(o.servicio).pipe(
-      catchError(() => of({ reintentados: 0 }))
-    ))).subscribe(resultados => {
-      const total = resultados.reduce((suma, r) => suma + r.reintentados, 0);
-      this.info = `${total} evento(s) FALLIDO del outbox volvieron a PENDIENTE.`;
-      this.ocupado = false;
-      this.actualizarOutbox();
+      map(r => ({ servicio: o.servicio, ok: true, n: r.reintentados })),
+      catchError(() => of({ servicio: o.servicio, ok: false, n: 0 }))
+    ))).pipe(
+      finalize(() => {
+        this.accion = null;
+        if (!this.destruido) this.actualizarOutbox();
+      }),
+      takeUntil(this.destruido$)
+    ).subscribe(resultados => {
+      const total = resultados.reduce((suma, r) => suma + r.n, 0);
+      const caidos = resultados.filter(r => !r.ok).map(r => r.servicio);
+      if (caidos.length === resultados.length) {
+        this.notificaciones.error('No se pudieron reintentar los eventos fallidos',
+          `${caidos.join(' y ')} no respondió. Intenta de nuevo en unos segundos.`);
+      } else if (caidos.length > 0) {
+        this.notificaciones.advertencia('Reintento parcial',
+          `${total} evento(s) reintentado(s); ${caidos.join(' y ')} no respondió.`);
+      } else {
+        this.notificaciones.exito(`${total} evento(s) fallido(s) volvieron a la cola de envío`);
+      }
     });
   }
 
@@ -227,15 +295,48 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
     return e.estado === 'FALLIDO' ? 'badge-fallido-ob' : e.estado === 'ENVIADO' ? 'badge-enviado-ob' : 'badge-pendiente-ob';
   }
 
-  toggleSimulacion(): void {
-    this.mensajeriaService.simularFalla(!this.simulacionActiva).subscribe({
+  /**
+   * Interruptor "Simular falla". Activarla manda los mensajes a la DLQ, así que se confirma.
+   * El checkbox se re-sincroniza con simulacionActiva si se cancela o falla
+   * ([checked] no se re-evalúa si el valor del modelo no cambió).
+   */
+  toggleSimulacion(evento?: Event): void {
+    const input = evento?.target instanceof HTMLInputElement ? evento.target : null;
+    if (this.togglingSimulacion) {
+      if (input) input.checked = this.simulacionActiva;
+      return;
+    }
+    const activar = !this.simulacionActiva;
+    const confirmado$ = activar
+      ? this.confirmacion.confirmar({
+          titulo: 'Simular falla',
+          mensaje: 'Los mensajes de reportes irán a la DLQ tras 3 intentos hasta que la desactives.',
+          textoConfirmar: 'Activar',
+          icono: 'alert'
+        })
+      : of(true);
+    confirmado$.pipe(
+      tap(ok => { if (!ok && input) input.checked = this.simulacionActiva; }),
+      filter(Boolean),
+      tap(() => (this.togglingSimulacion = true)),
+      switchMap(() => this.mensajeriaService.simularFalla(activar).pipe(
+        finalize(() => {
+          this.togglingSimulacion = false;
+          if (input) input.checked = this.simulacionActiva;
+        })
+      )),
+      takeUntil(this.destruido$)
+    ).subscribe({
       next: (s) => {
         this.simulacionActiva = s.activo;
-        this.info = s.activo
-          ? 'Falla simulada ACTIVA: los mensajes de reportes irán a la DLQ tras 3 intentos.'
-          : 'Falla simulada desactivada: ya se puede reprocesar la DLQ.';
+        if (input) input.checked = s.activo;
+        if (s.activo) {
+          this.notificaciones.advertencia('Falla simulada activa', 'Los mensajes de reportes irán a la DLQ tras 3 intentos.');
+        } else {
+          this.notificaciones.exito('Falla simulada desactivada', 'Ya puedes reprocesar la DLQ.');
+        }
       },
-      error: (err) => (this.error = this.mensajeError(err))
+      error: (err) => this.notificaciones.error('No se pudo cambiar la simulación de falla', this.detalleError(err))
     });
   }
 
@@ -285,10 +386,31 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
     return texto.length > 90 ? texto.slice(0, 90) + '…' : texto;
   }
 
-  private mensajeError(err: unknown): string {
-    const httpError = err as { status?: number; error?: { message?: string } };
-    if (httpError.status === 403) return 'No tenés permiso para administrar la mensajería (403).';
-    if (httpError.status === 503) return httpError.error?.message ?? 'El broker RabbitMQ no está disponible.';
-    return 'Ocurrió un error al comunicarse con el servicio de reportes.';
+  /** Texto del motivo por el que "Reprocesar todos" y "Purgar" están deshabilitados ('' si no lo están). */
+  get motivoDlq(): string {
+    if (this.ocupado) return 'Hay una acción en curso…';
+    return this.hayMensajesDlq ? '' : 'La DLQ está vacía: no hay nada que reprocesar ni purgar.';
+  }
+
+  /** Ídem para "Reintentar fallidos" del Outbox. */
+  get motivoOutbox(): string {
+    if (this.ocupado) return 'Hay una acción en curso…';
+    return this.totalFallidosOutbox === 0 ? 'No hay eventos fallidos para reintentar.' : '';
+  }
+
+  get algunOutboxCaido(): boolean {
+    return this.outboxes.some(o => !o.resumen);
+  }
+
+  /**
+   * Detalle legible del error HTTP. El 503 de mensajeErrorBackend habla de Kafka, que aquí sería
+   * falso: en este panel un 503 es RabbitMQ o el propio microservicio, así que se resuelve aquí.
+   */
+  private detalleError(err: unknown, servicio = 'ms-reportes'): string {
+    const e = err as { status?: number; error?: { message?: string } } | null;
+    if (e?.status === 503) {
+      return e.error?.message?.trim() || 'RabbitMQ no está disponible en este momento.';
+    }
+    return mensajeErrorBackend(err, servicio);
   }
 }

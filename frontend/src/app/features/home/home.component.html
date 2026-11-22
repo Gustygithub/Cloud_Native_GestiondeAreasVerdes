@@ -5,8 +5,13 @@
     <header class="top wrap">
       <app-logo tone="light" [size]="44" />
       @if (!demo) {
-        <button class="btn btn-outline on-dk" (click)="login()">
-          <app-icon name="log-in" [size]="18" /> Iniciar sesión
+        <button type="button" class="btn btn-outline on-dk" (click)="login()"
+                [disabled]="iniciando()" [attr.aria-busy]="iniciando()">
+          @if (iniciando()) {
+            <app-icon name="refresh" [size]="18" class="girando" /> Redirigiendo a Microsoft…
+          } @else {
+            <app-icon name="log-in" [size]="18" /> Iniciar sesión
+          }
         </button>
       }
     </header>
@@ -26,19 +31,34 @@
               <div class="demo-box">
                 <span class="demo-tag f"><app-icon name="flask" [size]="16" /> Modo demo — prueba local sin Azure</span>
                 <div class="actions">
-                  <button class="btn btn-lime" (click)="loginDemo('Ciudadano')">
-                    <app-icon name="user" [size]="18" /> Entrar como Ciudadano
+                  <button type="button" class="btn btn-lime" (click)="loginDemo('Ciudadano')"
+                          [disabled]="iniciando()" [attr.aria-busy]="rolEntrando() === 'Ciudadano'">
+                    @if (rolEntrando() === 'Ciudadano') {
+                      <app-icon name="refresh" [size]="18" class="girando" /> Entrando…
+                    } @else {
+                      <app-icon name="user" [size]="18" /> Entrar como Ciudadano
+                    }
                   </button>
-                  <button class="btn btn-outline on-dk" (click)="loginDemo('Admin')">
-                    <app-icon name="shield-check" [size]="18" /> Entrar como Administrador
+                  <button type="button" class="btn btn-outline on-dk" (click)="loginDemo('Admin')"
+                          [disabled]="iniciando()" [attr.aria-busy]="rolEntrando() === 'Admin'">
+                    @if (rolEntrando() === 'Admin') {
+                      <app-icon name="refresh" [size]="18" class="girando" /> Entrando…
+                    } @else {
+                      <app-icon name="shield-check" [size]="18" /> Entrar como Administrador
+                    }
                   </button>
                 </div>
                 <a class="plain f" href="#como-funciona">Ver cómo funciona <app-icon name="arrow-down" [size]="16" /></a>
               </div>
             } @else {
               <div class="actions">
-                <button class="btn btn-lime" (click)="login()">
-                  Comenzar ahora <app-icon name="arrow-right" [size]="18" />
+                <button type="button" class="btn btn-lime" (click)="login()"
+                        [disabled]="iniciando()" [attr.aria-busy]="iniciando()">
+                  @if (iniciando()) {
+                    <app-icon name="refresh" [size]="18" class="girando" /> Redirigiendo a Microsoft…
+                  } @else {
+                    Comenzar ahora <app-icon name="arrow-right" [size]="18" />
+                  }
                 </button>
                 <a class="btn btn-outline on-dk" href="#como-funciona">Cómo funciona</a>
               </div>

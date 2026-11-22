@@ -4,6 +4,15 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 
 import { MensajeriaPanelComponent } from './mensajeria-panel.component';
 import { MensajeDlq } from '../../../core/models/mensajeria.model';
+import { MensajeriaService } from '../../../core/services/mensajeria.service';
+import { ConfirmacionService, NotificacionesService } from '../../../shared/feedback';
+import { crearConfirmacionFalsa, crearNotificacionesFalso } from '../../../shared/feedback/feedback.testing';
+import { of, throwError } from 'rxjs';
+
+const feedbackFalso = () => [
+  { provide: NotificacionesService, useValue: crearNotificacionesFalso() },
+  { provide: ConfirmacionService, useValue: crearConfirmacionFalsa() }
+];
 
 const outboxVacio = (url: string) => ({
   servicio: url.includes(':8082') ? 'ms-areas' : 'ms-reportes',
@@ -19,7 +28,7 @@ describe('MensajeriaPanelComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MensajeriaPanelComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting()]
+      providers: [provideHttpClient(), provideHttpClientTesting(), ...feedbackFalso()]
     }).compileComponents();
 
     fixture = TestBed.createComponent(MensajeriaPanelComponent);
@@ -106,7 +115,7 @@ describe('MensajeriaPanelComponent · auto-actualizar y Outbox', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MensajeriaPanelComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting()]
+      providers: [provideHttpClient(), provideHttpClientTesting(), ...feedbackFalso()]
     }).compileComponents();
     http = TestBed.inject(HttpTestingController);
   });
@@ -232,7 +241,8 @@ describe('MensajeriaPanelComponent · auto-actualizar y Outbox', () => {
     cambiarVisibilidad('hidden');
     cambiarVisibilidad('visible');
     tick(10000);
-    http.expectNone(esEstado);
+    // http.expectNone no cuenta como expectativa de Jasmine: se comprueba con match().
+    expect(http.match(esEstado).length).toBe(0);
 
     f.destroy();
   }));
@@ -260,11 +270,128 @@ describe('MensajeriaPanelComponent · auto-actualizar y Outbox', () => {
     f.destroy();
   }));
 
-  it('con el outbox vacío muestra "Sin eventos recientes"', fakeAsync(() => {
+  it('con el outbox vacío dice que está todo al día', fakeAsync(() => {
     const f = crear();
     f.detectChanges();
 
-    expect((f.nativeElement as HTMLElement).textContent).toContain('Sin eventos recientes');
+    expect((f.nativeElement as HTMLElement).textContent).toContain('Todo al día: no hay eventos pendientes ni fallidos.');
     f.destroy();
   }));
+});
+
+describe('MensajeriaPanelComponent · retroalimentación de acciones', () => {
+  let fixture: ComponentFixture<MensajeriaPanelComponent>;
+  let c: MensajeriaPanelComponent;
+  let notif: jasmine.SpyObj<NotificacionesService>;
+  let confirmacion: jasmine.SpyObj<ConfirmacionService>;
+  let api: jasmine.SpyObj<MensajeriaService>;
+
+  const resumen = (servicio: 'ms-areas' | 'ms-reportes', fallidos: number) => ({
+    servicio, conteo: { PENDIENTE: 0, ENVIADO: 0, FALLIDO: fallidos }, pendientesAntiguos: 0,
+    pendientesYFallidos: [], ultimos: [], ultimosEnviados: []
+  });
+
+  async function crear(respuesta = true): Promise<void> {
+    notif = crearNotificacionesFalso();
+    confirmacion = crearConfirmacionFalsa(respuesta);
+    api = jasmine.createSpyObj<MensajeriaService>('MensajeriaService',
+      ['estado', 'contarDlq', 'listarDlq', 'outbox', 'estadoSimulacion', 'reprocesar', 'purgar', 'reintentarFallidosOutbox', 'simularFalla']);
+    api.estado.and.returnValue(of({ revisadoEn: null, brokerDisponible: true, colas: [], alertas: [] }) as never);
+    api.contarDlq.and.returnValue(of({ cola: 'dlq', mensajes: 3 }));
+    api.listarDlq.and.returnValue(of([]));
+    api.outbox.and.callFake((s) => of(resumen(s, 1)) as never);
+    api.estadoSimulacion.and.returnValue(of({ activo: false }));
+
+    await TestBed.configureTestingModule({
+      imports: [MensajeriaPanelComponent],
+      providers: [
+        { provide: MensajeriaService, useValue: api },
+        { provide: NotificacionesService, useValue: notif },
+        { provide: ConfirmacionService, useValue: confirmacion }
+      ]
+    }).compileComponents();
+    fixture = TestBed.createComponent(MensajeriaPanelComponent);
+    c = fixture.componentInstance;
+    c.autoActualizar = false;
+    fixture.detectChanges();
+  }
+
+  afterEach(() => fixture?.destroy());
+
+  it('purgar usa el diálogo de confirmación (no window.confirm) y avisa con un toast', async () => {
+    const nativo = spyOn(window, 'confirm');
+    await crear();
+    api.purgar.and.returnValue(of({ eliminados: 3 }));
+    c.purgar();
+    expect(nativo).not.toHaveBeenCalled();
+    expect(confirmacion.confirmar).toHaveBeenCalledWith(jasmine.objectContaining({ titulo: 'Purgar la DLQ', peligro: true }));
+    expect(api.purgar).toHaveBeenCalled();
+    const mensajes = notif.seguir.calls.mostRecent().args[0];
+    expect((mensajes.exito as (r: { eliminados: number }) => string)({ eliminados: 3 })).toBe('3 mensaje(s) eliminado(s) de la DLQ');
+    expect(c.ocupado).toBeFalse();
+  });
+
+  it('si se cancela la purga no se llama al backend', async () => {
+    await crear(false);
+    c.purgar();
+    expect(api.purgar).not.toHaveBeenCalled();
+  });
+
+  it('reprocesar confirma, avisa la falla simulada activa y usa advertencia si quedan omitidos', async () => {
+    await crear();
+    c.simulacionActiva = true;
+    api.reprocesar.and.returnValue(of({ reprocesados: 2, omitidos: 1 }));
+    c.reprocesarTodos();
+    expect(confirmacion.confirmar.calls.mostRecent().args[0].mensaje).toContain('La falla simulada está ACTIVA');
+    expect(notif.advertencia).toHaveBeenCalledWith('Reproceso parcial', jasmine.stringContaining('1 siguen en la DLQ'), jasmine.anything());
+    expect(c.accion).toBeNull();
+  });
+
+  it('reintentar fallidos informa reintento parcial si un servicio no responde', async () => {
+    await crear();
+    api.reintentarFallidosOutbox.and.callFake((s) => s === 'ms-reportes' ? throwError(() => ({ status: 0 })) : of({ reintentados: 2 }));
+    c.reintentarFallidosOutbox();
+    expect(notif.advertencia).toHaveBeenCalledWith('Reintento parcial', '2 evento(s) reintentado(s); ms-reportes no respondió.');
+    expect(notif.exito).not.toHaveBeenCalled();
+  });
+
+  it('reintentar fallidos informa error si ningún servicio responde', async () => {
+    await crear();
+    api.reintentarFallidosOutbox.and.returnValue(throwError(() => ({ status: 0 })));
+    c.reintentarFallidosOutbox();
+    expect(notif.error).toHaveBeenCalled();
+  });
+
+  it('al cancelar la simulación de falla el interruptor vuelve a su estado', async () => {
+    await crear(false);
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = true; // el usuario lo marcó
+    c.toggleSimulacion({ target: input } as unknown as Event);
+    expect(api.simularFalla).not.toHaveBeenCalled();
+    expect(input.checked).toBeFalse();
+  });
+
+  it('si falla el cambio de simulación avisa el error y re-sincroniza el interruptor', async () => {
+    await crear();
+    api.simularFalla.and.returnValue(throwError(() => ({ status: 503, error: { message: 'RabbitMQ caído' } })));
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = true;
+    c.toggleSimulacion({ target: input } as unknown as Event);
+    expect(notif.error).toHaveBeenCalledWith('No se pudo cambiar la simulación de falla', 'RabbitMQ caído');
+    expect(input.checked).toBeFalse();
+    expect(c.togglingSimulacion).toBeFalse();
+  });
+
+  it('muestra el motivo de los botones deshabilitados de la DLQ', async () => {
+    await crear();
+    api.contarDlq.and.returnValue(of({ cola: 'dlq', mensajes: 0 }));
+    c.actualizar();
+    fixture.detectChanges();
+    const motivo = (fixture.nativeElement as HTMLElement).querySelector('#motivo-dlq');
+    expect(motivo?.textContent).toContain('La DLQ está vacía');
+    const purgar = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find(b => b.textContent?.includes('Purgar'))!;
+    expect(purgar.getAttribute('aria-describedby')).toBe('motivo-dlq');
+  });
 });
