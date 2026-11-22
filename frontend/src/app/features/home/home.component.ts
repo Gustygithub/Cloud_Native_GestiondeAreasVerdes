@@ -2,11 +2,14 @@ import { Component } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { AuthService } from '../../core/services/auth.service';
 import { environment } from '../../../environments/environment';
+import { IconComponent } from '../../shared/icon/icon.component';
+import { LogoComponent } from '../../shared/logo/logo.component';
+import { RevealDirective } from '../../shared/motion';
 
 @Component({
   selector: 'app-home',
   standalone: true,
-  imports: [RouterLink],
+  imports: [RouterLink, IconComponent, LogoComponent, RevealDirective],
   templateUrl: './home.component.html',
   styleUrl: './home.component.scss'
 })

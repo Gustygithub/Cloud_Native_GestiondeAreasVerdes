@@ -1,58 +1,69 @@
 @if (auth.isLoggedIn()) {
+  <a class="skip-link" href="#contenido" (click)="irAlContenido($event)">Saltar al contenido</a>
+
   <div class="shell">
-    <!-- Sidebar (versión web del menú móvil del mockup) -->
-    <aside class="sidebar" [class.abierto]="menuAbierto">
+    <aside id="menu-lateral" class="sidebar" [class.abierto]="menuAbierto" aria-label="Menú principal">
       <div class="brand">
-        <span class="brand-logo">🌳</span>
-        <span class="brand-name">Áreas Verdes<small>Ciudadanas</small></span>
+        <app-logo tone="light" [size]="42" />
+        <button type="button" class="cerrar" (click)="cerrarMenu()" aria-label="Cerrar menú">
+          <app-icon name="x" [size]="22" />
+        </button>
       </div>
 
-      <nav class="nav">
-        <a routerLink="/" routerLinkActive="activo" [routerLinkActiveOptions]="{ exact: true }" (click)="cerrarMenu()">
-          <span class="ico">🏠</span> Inicio
+      <nav class="nav" aria-label="Secciones">
+        <a routerLink="/" routerLinkActive="activo" ariaCurrentWhenActive="page"
+           [routerLinkActiveOptions]="{ exact: true }" (click)="cerrarMenu()">
+          <app-icon name="home" /> Inicio
         </a>
-        <a routerLink="/reportes" routerLinkActive="activo" (click)="cerrarMenu()">
-          <span class="ico">📝</span> {{ auth.hasRole('Admin') ? 'Reportes' : 'Mis reportes' }}
+        <a routerLink="/reportes" routerLinkActive="activo" ariaCurrentWhenActive="page" (click)="cerrarMenu()">
+          <app-icon name="file-text" /> {{ auth.hasRole('Admin') ? 'Reportes' : 'Mis reportes' }}
         </a>
         @if (auth.hasRole('Admin')) {
-          <a routerLink="/admin" routerLinkActive="activo" [routerLinkActiveOptions]="{ exact: true }" (click)="cerrarMenu()">
-            <span class="ico">🛠️</span> Panel Admin
+          <p class="nav-grupo">Administración</p>
+          <a routerLink="/admin" routerLinkActive="activo" ariaCurrentWhenActive="page"
+             [routerLinkActiveOptions]="{ exact: true }" (click)="cerrarMenu()">
+            <app-icon name="layout-dashboard" /> Panel Admin
           </a>
-          <a routerLink="/admin/metricas" routerLinkActive="activo" (click)="cerrarMenu()">
-            <span class="ico">📈</span> Métricas en vivo
+          <a routerLink="/admin/metricas" routerLinkActive="activo" ariaCurrentWhenActive="page" (click)="cerrarMenu()">
+            <app-icon name="activity" /> Métricas en vivo
           </a>
-          <a routerLink="/admin/kafka" routerLinkActive="activo" (click)="cerrarMenu()">
-            <span class="ico">🧵</span> Kafka
+          <a routerLink="/admin/kafka" routerLinkActive="activo" ariaCurrentWhenActive="page" (click)="cerrarMenu()">
+            <app-icon name="waypoints" /> Kafka
           </a>
         }
       </nav>
 
       <div class="sidebar-footer">
         <div class="user">
-          <div class="avatar">{{ iniciales }}</div>
+          <div class="avatar" aria-hidden="true">{{ iniciales }}</div>
           <div class="user-info">
             <strong>{{ auth.displayName || 'Usuario' }}</strong>
             <small>{{ auth.roles.join(', ') || 'sin rol' }}</small>
           </div>
         </div>
-        <button class="btn btn-outline btn-sm btn-block" (click)="logout()">Cerrar sesión</button>
+        <button type="button" class="btn btn-block salir" (click)="logout()">
+          <app-icon name="log-out" [size]="18" /> Cerrar sesión
+        </button>
+        <p class="pie">Municipalidad · Plataforma ciudadana</p>
       </div>
     </aside>
 
     @if (menuAbierto) {
-      <div class="backdrop" (click)="cerrarMenu()"></div>
+      <div class="backdrop" (click)="cerrarMenu()" aria-hidden="true"></div>
     }
 
-    <div class="main">
+    <div class="main" [attr.inert]="menuAbierto ? '' : null">
       <header class="topbar">
-        <button class="hamburguesa" (click)="menuAbierto = !menuAbierto" aria-label="Menú">☰</button>
-        <div class="topbar-title">Gestión de Áreas Verdes</div>
-        <div class="topbar-user">
-          <div class="avatar sm">{{ iniciales }}</div>
-        </div>
+        <button type="button" class="hamburguesa" (click)="alternarMenu()"
+                aria-label="Abrir menú de navegación" aria-controls="menu-lateral"
+                [attr.aria-expanded]="menuAbierto">
+          <app-icon name="menu" [size]="22" />
+        </button>
+        <span class="topbar-title">Gestión de Áreas Verdes</span>
+        <div class="avatar sm" [attr.title]="auth.displayName || 'Usuario'" aria-hidden="true">{{ iniciales }}</div>
       </header>
 
-      <main class="content">
+      <main id="contenido" class="content" tabindex="-1">
         <router-outlet></router-outlet>
       </main>
     </div>

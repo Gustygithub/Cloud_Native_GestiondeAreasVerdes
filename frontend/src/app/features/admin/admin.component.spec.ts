@@ -29,4 +29,12 @@ describe('AdminComponent', () => {
   it('should create', () => {
     expect(component).toBeTruthy();
   });
+
+  it('muestra accesos rápidos a Métricas y Kafka con íconos SVG y sin emojis', () => {
+    const el = fixture.nativeElement as HTMLElement;
+    const enlaces = Array.from(el.querySelectorAll<HTMLAnchorElement>('a.acceso')).map(a => a.getAttribute('href'));
+    expect(enlaces).toEqual(['/admin/metricas', '/admin/kafka']);
+    expect(el.querySelectorAll('.stat-card app-icon').length).toBe(4);
+    expect(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(el.textContent ?? '')).toBeFalse();
+  });
 });

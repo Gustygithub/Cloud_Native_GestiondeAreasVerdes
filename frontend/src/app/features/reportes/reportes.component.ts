@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgForm } from '@angular/forms';
+import { IconComponent, NombreIcono } from '../../shared/icon/icon.component';
 import { AuthService } from '../../core/services/auth.service';
 import { ReporteService } from '../../core/services/reporte.service';
 import { AreaVerdeService } from '../../core/services/area-verde.service';
@@ -9,7 +10,7 @@ import { AreaVerde, CategoriaReporte, EstadoReporte, ReporteResponse } from '../
 @Component({
   selector: 'app-reportes',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, IconComponent],
   templateUrl: './reportes.component.html',
   styleUrl: './reportes.component.scss'
 })
@@ -35,6 +36,15 @@ export class ReportesComponent implements OnInit {
     EN_MANTENIMIENTO: 'En mantenimiento', RESUELTO: 'Resuelto'
   };
 
+  private readonly iconosCategoria: Record<CategoriaReporte, NombreIcono> = {
+    BASURA: 'trash-bag', PODA: 'scissors', ILUMINACION: 'lightbulb',
+    JUEGOS_DANADOS: 'puzzle', OTRO: 'more-horizontal'
+  };
+
+  /** Mensaje de confirmación tras crear un reporte (se anuncia con role="status"). */
+  mensajeOk = '';
+
+  iconoCategoria(c: CategoriaReporte): NombreIcono { return this.iconosCategoria[c] ?? 'more-horizontal'; }
   etiquetaCategoria(c: CategoriaReporte): string { return this.etiquetasCategoria[c] ?? c; }
   etiquetaEstado(e: EstadoReporte): string { return this.etiquetasEstado[e] ?? e; }
   claseBadge(e: EstadoReporte): string { return 'badge-' + e.toLowerCase(); }
@@ -68,12 +78,14 @@ export class ReportesComponent implements OnInit {
       },
       error: (err) => {
         this.error = this.mensajeError(err);
+        this.mensajeOk = '';
         this.cargando = false;
       }
     });
   }
 
-  crearReporte(): void {
+  crearReporte(form?: NgForm): void {
+    this.mensajeOk = '';
     if (!this.nuevaAreaVerdeId || !this.nuevaDescripcion.trim()) {
       return;
     }
@@ -88,17 +100,25 @@ export class ReportesComponent implements OnInit {
           this.nuevaAreaVerdeId = null;
           this.nuevaDescripcion = '';
           this.nuevaCategoria = 'BASURA';
+          form?.resetForm({ areaVerde: null, categoria: 'BASURA', descripcion: '' });
+          this.error = '';
+          this.mensajeOk = 'Reporte enviado. Te avisaremos cuando cambie su estado.';
           this.cargarReportes();
         },
-        error: (err) => (this.error = this.mensajeError(err))
+        error: (err) => this.mostrarError(err)
       });
   }
 
   cambiarEstado(reporte: ReporteResponse, estado: EstadoReporte): void {
     this.reporteService.actualizarEstado(reporte.id, estado).subscribe({
       next: () => this.cargarReportes(),
-      error: (err) => (this.error = this.mensajeError(err))
+      error: (err) => this.mostrarError(err)
     });
+  }
+
+  private mostrarError(err: unknown): void {
+    this.error = this.mensajeError(err);
+    this.mensajeOk = '';
   }
 
   private mensajeError(err: unknown): string {

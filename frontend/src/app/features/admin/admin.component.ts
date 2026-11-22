@@ -5,13 +5,15 @@ import { RouterLink } from '@angular/router';
 import { AreaVerdeService } from '../../core/services/area-verde.service';
 import { MantenimientoService } from '../../core/services/mantenimiento.service';
 import { ReporteService } from '../../core/services/reporte.service';
+import { IconComponent } from '../../shared/icon/icon.component';
 import { MensajeriaPanelComponent } from './mensajeria-panel/mensajeria-panel.component';
 import { AreaVerde, CategoriaReporte, EstadoMantenimiento, EstadoReporte, MantenimientoResponse, ReporteResponse, TipoAreaVerde } from '../../core/models/reporte.model';
 
+import { CountUpDirective } from '../../shared/motion';
 @Component({
   selector: 'app-admin',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, MensajeriaPanelComponent],
+  imports: [CommonModule, FormsModule, RouterLink, IconComponent, MensajeriaPanelComponent, CountUpDirective],
   templateUrl: './admin.component.html',
   styleUrl: './admin.component.scss'
 })

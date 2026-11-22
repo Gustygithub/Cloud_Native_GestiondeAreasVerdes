@@ -10,6 +10,8 @@ import {
 } from '../../../core/models/metricas.model';
 import { mensajeErrorBackend } from '../../../core/services/mensaje-error';
 import { MetricasService } from '../../../core/services/metricas.service';
+import { IconComponent } from '../../../shared/icon/icon.component';
+import { CountUpDirective, ShiftInDirective } from '../../../shared/motion';
 
 /** Puntos que conserva el sparkline de eventos/min. */
 export const PUNTOS_SPARKLINE = 60;
@@ -30,7 +32,7 @@ const ETIQUETAS_CATEGORIA: Record<string, string> = {
 @Component({
   selector: 'app-metricas-tiempo-real',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, IconComponent, CountUpDirective, ShiftInDirective],
   templateUrl: './metricas-tiempo-real.component.html',
   styleUrl: './metricas-tiempo-real.component.scss'
 })
@@ -56,7 +58,17 @@ export class MetricasTiempoRealComponent implements OnInit {
     { valor: 'validacion', label: 'Sin campos obligatorios' }
   ];
 
+  /** Copia congelada del historial mientras el gráfico está en pausa (los datos siguen llegando). */
+  readonly congelado = signal<number[] | null>(null);
+  readonly pausado = computed(() => this.congelado() !== null);
+  /** Serie que dibuja el gráfico: la congelada si está en pausa, la viva si no. */
+  readonly serie = computed(() => this.congelado() ?? this.historial());
+
   private ultimaMuestra = 0;
+  /** Cuenta las muestras agregadas al final de la serie (dispara el desplazamiento del gráfico). */
+  readonly muestras = signal(0);
+  /** Lo que avanza el gráfico por muestra, en unidades del viewBox de 600. */
+  readonly pasoSparkline = 600 / (PUNTOS_SPARKLINE - 1);
 
   readonly etiquetaModo = computed(() => ({
     'conectando': 'Conectando…', 'en-vivo': 'En vivo', 'polling': 'Polling (cada 2 s)', 'desconectado': 'Desconectado'
@@ -80,16 +92,35 @@ export class MetricasTiempoRealComponent implements OnInit {
 
   readonly ultimosDlt = computed(() => this.resumen()?.ultimosMensajesDlt ?? []);
 
-  /** Coordenadas del sparkline en un viewBox de 600×120. */
+  /** Coordenadas del gráfico de área en un viewBox de 600×120. */
   readonly sparkline = computed(() => {
-    const datos = this.historial();
-    if (datos.length < 2) return { linea: '', area: '', max: Math.max(0, ...datos) };
+    const datos = this.serie();
+    if (datos.length < 2) return { linea: '', area: '', max: Math.max(0, ...datos), x: 600, y: 115 };
     const max = Math.max(1, ...datos);
     const paso = 600 / (PUNTOS_SPARKLINE - 1);
     const x0 = 600 - (datos.length - 1) * paso;
-    const pts = datos.map((v, i) => `${(x0 + i * paso).toFixed(1)},${(115 - (v / max) * 105).toFixed(1)}`);
-    return { linea: pts.join(' '), area: `${x0.toFixed(1)},120 ${pts.join(' ')} 600,120`, max };
+    const y = (v: number) => (115 - (v / max) * 105).toFixed(1);
+    const pts = datos.map((v, i) => `${(x0 + i * paso).toFixed(1)},${y(v)}`);
+    return { linea: pts.join(' '), area: `${x0.toFixed(1)},120 ${pts.join(' ')} 600,120`, max, x: 600, y: +y(datos[datos.length - 1]) };
   });
+
+  /** Resumen textual de la serie (alternativa accesible al gráfico). */
+  readonly resumenSerie = computed(() => {
+    const d = this.serie();
+    const actual = d[d.length - 1] ?? 0;
+    const previo = d.length > 5 ? d[d.length - 6] : d[0] ?? 0;
+    const tendencia = actual > previo ? 'al alza' : actual < previo ? 'a la baja' : 'estable';
+    const promedio = d.length ? Math.round(d.reduce((a, b) => a + b, 0) / d.length) : 0;
+    return { actual, max: d.length ? Math.max(...d) : 0, min: d.length ? Math.min(...d) : 0, promedio, tendencia };
+  });
+
+  /** Últimas 10 muestras (más reciente primero) para la tabla alternativa. */
+  readonly ultimasMuestras = computed(() =>
+    this.serie().slice(-10).reverse().map((valor, i) => ({ etiqueta: i === 0 ? 'Actual' : `hace ~${i} s`, valor })));
+
+  alternarPausa(): void {
+    this.congelado.set(this.pausado() ? null : [...this.historial()]);
+  }
 
   ngOnInit(): void {
     this.metricas.stream()
@@ -112,13 +143,16 @@ export class MetricasTiempoRealComponent implements OnInit {
   aplicar(resumen: MetricasResumen, ahora = Date.now()): void {
     this.resumen.set(resumen);
     const valor = resumen.eventosPorMinuto ?? 0;
+    let agregada = false;
     this.historial.update(h => {
       if (h.length > 0 && ahora - this.ultimaMuestra < 900) {
         return [...h.slice(0, -1), valor];
       }
       this.ultimaMuestra = ahora;
+      agregada = h.length > 0;
       return [...h, valor].slice(-PUNTOS_SPARKLINE);
     });
+    if (agregada) this.muestras.update(n => n + 1);
   }
 
   iniciarSimulador(): void {
@@ -147,11 +181,19 @@ export class MetricasTiempoRealComponent implements OnInit {
     return `${Math.floor(h / 24)} d ${h % 24} h`;
   }
 
+  /** Ancho de barra como transform (anima con transición CSS sin provocar layout). */
+  escalaBarra(pct: number): string {
+    return `scaleX(${Math.max(pct, 1) / 100})`;
+  }
+
   cantidad(mapa: Record<string, number> | undefined, clave: string): number {
     return mapa?.[clave] ?? 0;
   }
 
-  claseBadge(e: string): string { return 'badge-' + e.toLowerCase(); }
+  /** Token de color del estado (PENDIENTE → var(--st-pendiente)); siempre acompañado de etiqueta y número. */
+  colorEstado(e: string): string {
+    return `var(--st-${e.replace(/^EN_/, '').toLowerCase()})`;
+  }
 
   private barras(mapa: Record<string, number> | undefined, etiquetas: Record<string, string>): Barra[] {
     const claves = Object.keys(etiquetas);

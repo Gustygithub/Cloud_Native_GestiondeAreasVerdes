@@ -1,6 +1,6 @@
 <div class="card mensajeria">
   <div class="cabecera">
-    <h2 class="card-title">📨 Mensajería</h2>
+    <h2 class="card-title"><app-icon name="inbox" />Mensajería <span class="muted tag">RabbitMQ</span></h2>
     <div class="acciones">
       @if (simulacionDisponible) {
         <label class="switch" [class.on]="simulacionActiva" title="Solo perfil local del backend">
@@ -14,41 +14,43 @@
         <span class="pista"><span class="perilla"></span></span>
         <span>Auto-actualizar</span>
       </label>
-      <button class="btn btn-ghost btn-sm" (click)="actualizar()" [disabled]="cargando">
-        {{ cargando ? 'Actualizando…' : 'Actualizar' }}
+      <button class="btn btn-ghost" (click)="actualizar()" [disabled]="cargando" [attr.aria-busy]="cargando">
+        <app-icon name="refresh" [size]="18" [class.gira]="cargando" />{{ cargando ? 'Actualizando…' : 'Actualizar' }}
       </button>
     </div>
   </div>
 
   @if (error) {
-    <div class="alert">⚠️ {{ error }}</div>
+    <div class="alert" role="alert"><app-icon name="alert" /><span>{{ error }}</span></div>
   }
   @if (errorCarga) {
-    <div class="alert">⚠️ {{ errorCarga }}</div>
+    <div class="alert" role="alert"><app-icon name="alert" /><span>{{ errorCarga }}</span></div>
   }
   @if (info) {
-    <div class="aviso">ℹ️ {{ info }}</div>
+    <div class="alert alert-info" role="status"><app-icon name="info" /><span>{{ info }}</span></div>
   }
 
   <!-- ===== Alertas activas ===== -->
   @if (estado && !estado.brokerDisponible) {
-    <div class="alert">🔌 No hay conexión con RabbitMQ.</div>
+    <div class="alert" role="alert"><app-icon name="plug" /><span>No hay conexión con RabbitMQ.</span></div>
   }
   @for (alerta of estado?.alertas ?? []; track alerta) {
-    <div class="alert alerta-activa">🚨 {{ alerta }}</div>
+    <div class="alert alerta-activa" role="alert"><app-icon name="bell" /><span>{{ alerta }}</span></div>
   }
 
   <!-- ===== Estado de colas ===== -->
-  <h3 class="sub">Estado de colas</h3>
+  <h3 class="sub"><app-icon name="layers" [size]="18" />Estado de colas</h3>
+  <p class="sr-only" role="status">{{ resumenColas }}</p>
   <div class="table-wrap">
     <table class="data">
+      <caption class="sr-only">Estado de las colas de RabbitMQ</caption>
       <thead>
         <tr><th>Cola</th><th>Tipo</th><th>Mensajes</th><th>Consumidores</th></tr>
       </thead>
       <tbody>
         @for (cola of colasTrabajo; track cola.nombre) {
           <tr [class.fila-alerta]="tieneAlerta(cola)">
-            <td><code>{{ cola.nombre }}</code>@if (!cola.existe) { <span class="muted"> (no declarada)</span> }</td>
+            <td>@if (tieneAlerta(cola)) { <app-icon name="alert" label="Cola con alerta" [size]="16" class="ico-alerta" /> }<code>{{ cola.nombre }}</code>@if (!cola.existe) { <span class="muted"> (no declarada)</span> }</td>
             <td><span class="badge" [ngClass]="cola.tipo === 'dlq' ? 'badge-dlq' : 'badge-trabajo'">{{ cola.tipo === 'dlq' ? 'DLQ' : 'Trabajo' }}</span></td>
             <td><strong>{{ cola.mensajes }}</strong></td>
             <td>{{ cola.consumidores }}</td>
@@ -65,14 +67,15 @@
 
   <!-- ===== DLQ ===== -->
   <div class="cabecera sub-cabecera">
-    <h3 class="sub">Mensajes fallidos (DLQ) <span class="muted">· {{ cantidadDlq }}</span></h3>
+    <h3 class="sub"><app-icon name="alert-octagon" [size]="18" />Mensajes fallidos (DLQ) <span class="muted">· {{ cantidadDlq }}</span></h3>
     <div class="acciones">
-      <button class="btn btn-primary btn-sm" (click)="reprocesarTodos()" [disabled]="ocupado || !hayMensajesDlq">Reprocesar todos</button>
-      <button class="btn btn-outline btn-sm btn-peligro" (click)="purgar()" [disabled]="ocupado || !hayMensajesDlq">Purgar</button>
+      <button class="btn btn-primary" (click)="reprocesarTodos()" [disabled]="ocupado || !hayMensajesDlq"><app-icon name="send" [size]="16" />Reprocesar todos</button>
+      <button class="btn btn-outline btn-peligro" (click)="purgar()" [disabled]="ocupado || !hayMensajesDlq"><app-icon name="trash" [size]="16" />Purgar</button>
     </div>
   </div>
   <div class="table-wrap">
     <table class="data">
+      <caption class="sr-only">Mensajes en la cola de mensajes fallidos</caption>
       <thead>
         <tr><th>Origen</th><th>Motivo</th><th>Intentos</th><th>Fecha</th><th>Mensaje</th></tr>
       </thead>
@@ -89,7 +92,7 @@
             <td class="resumen">{{ resumen(m) }}</td>
           </tr>
         } @empty {
-          <tr><td class="empty" colspan="5">✅ La DLQ está vacía.</td></tr>
+          <tr><td class="empty" colspan="5"><app-icon name="check-circle" [size]="18" class="ok" /> La DLQ está vacía.</td></tr>
         }
       </tbody>
     </table>
@@ -100,13 +103,13 @@
 
   <!-- ===== Outbox (eventos esperando el confirm del broker) ===== -->
   <div class="cabecera sub-cabecera">
-    <h3 class="sub">Outbox <span class="muted">· eventos guardados y su confirmación por el broker</span></h3>
+    <h3 class="sub"><app-icon name="database" [size]="18" />Outbox <span class="muted">· eventos guardados y su confirmación por el broker</span></h3>
     <div class="acciones">
-      <button class="btn btn-ghost btn-sm" (click)="actualizarOutbox()" [disabled]="cargandoOutbox">
-        {{ cargandoOutbox ? 'Actualizando…' : 'Actualizar' }}
+      <button class="btn btn-ghost" (click)="actualizarOutbox()" [disabled]="cargandoOutbox" [attr.aria-busy]="cargandoOutbox">
+        <app-icon name="refresh" [size]="16" [class.gira]="cargandoOutbox" />{{ cargandoOutbox ? 'Actualizando…' : 'Actualizar' }}
       </button>
-      <button class="btn btn-outline btn-sm" (click)="reintentarFallidosOutbox()" [disabled]="ocupado || totalFallidosOutbox === 0">
-        Reintentar fallidos
+      <button class="btn btn-outline" (click)="reintentarFallidosOutbox()" [disabled]="ocupado || totalFallidosOutbox === 0">
+        <app-icon name="send" [size]="16" />Reintentar fallidos
       </button>
     </div>
   </div>
@@ -129,10 +132,11 @@
     }
   </div>
   @if (eventosOutbox.length === 0 && enviadosRecientes.length > 0) {
-    <p class="muted nota sin-pendientes">✅ Sin pendientes ni fallidos. Últimos enviados:</p>
+    <p class="muted nota sin-pendientes"><app-icon name="check-circle" [size]="16" class="ok" /> Sin pendientes ni fallidos. Últimos enviados:</p>
   }
   <div class="table-wrap">
     <table class="data">
+      <caption class="sr-only">Eventos del Outbox por servicio</caption>
       <thead>
         <tr><th>Servicio</th><th>#</th><th>Routing key</th><th>Agregado</th><th>Estado</th><th>Intentos</th><th>Último error</th><th>Creado</th><th>Enviado</th></tr>
       </thead>

@@ -4,6 +4,7 @@ import { Observable, Subject, forkJoin, fromEvent, merge, of, timer } from 'rxjs
 import { catchError, exhaustMap, filter, finalize, map, switchMap, takeUntil, tap } from 'rxjs/operators';
 import { EstadoCola, EstadoMensajeria, MensajeDlq, OutboxEvento, OutboxResumen, ServicioOutbox } from '../../../core/models/mensajeria.model';
 import { MensajeriaService } from '../../../core/services/mensajeria.service';
+import { IconComponent } from '../../../shared/icon/icon.component';
 
 /** Cada cuánto se refrescan colas, DLQ y Outbox con "Auto-actualizar" activado. */
 export const INTERVALO_AUTO_MS = 5000;
@@ -14,7 +15,7 @@ type EventoOutboxFila = OutboxEvento & { servicio: ServicioOutbox };
 @Component({
   selector: 'app-mensajeria-panel',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, IconComponent],
   templateUrl: './mensajeria-panel.component.html',
   styleUrl: './mensajeria-panel.component.scss'
 })
@@ -241,6 +242,14 @@ export class MensajeriaPanelComponent implements OnInit, OnDestroy {
   /* ---- Presentación ---- */
 
   get colasTrabajo(): EstadoCola[] { return this.estado?.colas ?? []; }
+
+  /** Resumen para lectores de pantalla: solo cambia con el total de mensajes o las alertas. */
+  get resumenColas(): string {
+    if (!this.estado) return '';
+    const total = this.colasTrabajo.reduce((n, c) => n + (c.mensajes ?? 0), 0);
+    const alertas = this.estado.alertas?.length ?? 0;
+    return `${total} mensajes en colas; ${alertas === 0 ? 'sin alertas' : alertas + (alertas === 1 ? ' alerta activa' : ' alertas activas')}.`;
+  }
 
   /**
    * Mensajes en la DLQ: el mayor entre el conteo y el largo de la lista (la tabla muestra como
