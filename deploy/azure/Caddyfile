@@ -102,7 +102,10 @@
 
 		# index.html nunca en caché (así un nuevo despliegue se ve al recargar); los assets con
 		# hash en el nombre (main-XXXX.js, styles-XXXX.css, chunk-XXXX.js) sí, por 1 año.
-		@indice path / /index.html
+		# Todo lo que NO es un asset con hash (/, /index.html y las rutas de la SPA como /admin,
+		# que también devuelven index.html por try_files) se revalida siempre: así un despliegue
+		# nuevo se ve al recargar cualquier ruta, no solo la raíz.
+		@indice not path_regexp \-[A-Za-z0-9]{8,}\.(js|css|woff2?)$
 		header @indice Cache-Control "no-cache"
 		@assets path_regexp assets_hash \-[A-Za-z0-9]{8,}\.(js|css|woff2?)$
 		header @assets Cache-Control "public, max-age=31536000, immutable"
