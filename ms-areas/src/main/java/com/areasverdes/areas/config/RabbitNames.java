@@ -7,6 +7,13 @@ package com.areasverdes.areas.config;
  */
 public final class RabbitNames {
 
+    /**
+     * Container factory con acknowledge-mode MANUAL: la usa el listener de trabajo (reportes), que confirma
+     * (basicAck) o rechaza (basicNack) cada mensaje él mismo. El servidor RPC NO la usa: sigue en la factory
+     * por defecto (AUTO) porque su respuesta se publica al volver el método.
+     */
+    public static final String MANUAL_ACK_CONTAINER_FACTORY = "rabbitManualAckContainerFactory";
+
     public static final String MANTENIMIENTO_EXCHANGE = "areas.mantenimiento.exchange";
 
     public static final String RK_MANTENIMIENTO_PROGRAMADO = "mantenimiento.programado";
@@ -26,9 +33,19 @@ public final class RabbitNames {
     public static final String RK_CREADO_PREFIJO = "reporte.creado.";
     public static final String RK_RESUELTO_PREFIJO = "reporte.resuelto.";
 
-    /** Dead letter compartido con ms-reportes: los rechazados terminan en la DLQ del panel. */
+    /**
+     * Dead letter exchange compartido con ms-reportes (direct). Cada cola de trabajo hace dead-letter con SU
+     * routing key, que es el nombre de su DLQ ("<cola>.dlq"): la DLQ de areas.reportes.queue es
+     * areas.reportes.queue.dlq, la declara ms-areas y el panel de Mensajería (ms-reportes) la administra.
+     */
     public static final String MANTENIMIENTO_DLX = "areas.mantenimiento.dlx";
-    public static final String RK_DEAD_LETTER = "mantenimiento.dead";
+    public static final String DLQ_SUFIJO = ".dlq";
+    public static final String AREAS_REPORTES_DLQ = AREAS_REPORTES_QUEUE + DLQ_SUFIJO;
+
+    /** Nombre de la DLQ de una cola de trabajo, y también la routing key con la que esa cola hace dead-letter. */
+    public static String dlqDe(String cola) {
+        return cola + DLQ_SUFIJO;
+    }
 
     // ---------- Request/Reply (RPC): consulta síncrona de áreas (ms-areas es el SERVIDOR) ----------
 

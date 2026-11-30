@@ -1,5 +1,7 @@
 package com.areasverdes.reportes.config;
 
+import com.areasverdes.reportes.mensajeria.ReintentosAgotadosRecoverer;
+import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
@@ -10,6 +12,7 @@ import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.retry.MessageRecoverer;
 import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
@@ -26,12 +29,17 @@ import static com.areasverdes.reportes.config.RabbitNames.*;
  * RabbitMQ en ms-reportes (consumidor). Declara la topología completa (es idempotente:
  * si ya existe en el broker con los mismos argumentos, no hace nada):
  *
+ * Todas las colas (de trabajo y DLQ) son QUORUM: replicadas entre los nodos del clúster (README, "Clúster de 2 nodos").
+ * Cambiar el tipo de una cola que ya existe da PRECONDITION_FAILED: hay que recrear el broker.
+ *
  *   areas.mantenimiento.exchange (direct)
  *     ├─ mantenimiento.programado ─→ reportes.mantenimiento.queue
  *     ├─ mantenimiento.completado ─→ reportes.mantenimiento.queue
  *     └─ mantenimiento.completado ─→ notificaciones.completado.queue
  *
- *   Mensajes rechazados en cualquiera de las dos colas → areas.mantenimiento.dlx → areas.mantenimiento.dlq
+ *   Cada cola de trabajo tiene SU dead letter queue "<cola>.dlq": los mensajes rechazados salen por
+ *   areas.mantenimiento.dlx (direct) con la routing key "<cola>.dlq" y llegan solo a la DLQ de su cola de origen.
+ *   (Para las 4 colas de este servicio; areas.reportes.queue y su DLQ las declara ms-areas.)
  *
  * Publish/Subscribe de reportes (ms-reportes es productor y también suscriptor):
  *
@@ -41,7 +49,7 @@ import static com.areasverdes.reportes.config.RabbitNames.*;
  *     ├─ reporte.creado.*    ─→ areas.reportes.queue   (la declara ms-areas)
  *     └─ reporte.resuelto.*  ─→ areas.reportes.queue   (segundo binding de la misma cola)
  *
- *   Sus colas también hacen dead-letter al mismo DLX → la DLQ del panel de Mensajería.
+ *   Sus colas también hacen dead-letter al mismo DLX, cada una a su DLQ (panel de Mensajería).
  */
 @Configuration
 public class RabbitMQConfig {
@@ -78,7 +86,13 @@ public class RabbitMQConfig {
         return template;
     }
 
-    /** Parte de spring.rabbitmq.listener.simple.* (ack, prefetch, retry) y fuerza el converter JSON. */
+    /**
+     * Factory por defecto (acknowledge-mode AUTO, el de spring.rabbitmq.listener.simple.*). Ningún
+     * listener de trabajo de este servicio la usa (todos van con la manual), pero se mantiene como la
+     * factory por defecto de Spring: cualquier @RabbitListener sin containerFactory (p. ej. uno RPC, cuya
+     * respuesta se publica al volver el método) queda en AUTO. Parte de la config de Boot (prefetch,
+     * retry) y fuerza el converter JSON.
+     */
     @Bean
     public SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
             SimpleRabbitListenerContainerFactoryConfigurer configurer,
@@ -88,6 +102,33 @@ public class RabbitMQConfig {
         configurer.configure(factory, connectionFactory);
         factory.setMessageConverter(jsonMessageConverter);
         return factory;
+    }
+
+    /**
+     * Factory de los listeners de trabajo: igual que la anterior (mismo prefetch y mismo retry de
+     * spring.rabbitmq.listener.simple.retry.*) pero con acknowledge-mode MANUAL. Cada listener hace
+     * basicAck al terminar bien y basicNack(requeue=false) ante un error no recuperable. Los errores
+     * recuperables suben al retry y, agotados, a ReintentosAgotadosRecoverer.
+     */
+    @Bean(name = RabbitNames.MANUAL_ACK_CONTAINER_FACTORY)
+    public SimpleRabbitListenerContainerFactory rabbitManualAckContainerFactory(
+            SimpleRabbitListenerContainerFactoryConfigurer configurer,
+            ConnectionFactory connectionFactory,
+            MessageConverter jsonMessageConverter) {
+        SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
+        configurer.configure(factory, connectionFactory);
+        factory.setMessageConverter(jsonMessageConverter);
+        factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
+        return factory;
+    }
+
+    /**
+     * Spring Boot lo toma solo (si hay un único MessageRecoverer) para el retry de los listeners. Reemplaza
+     * al RejectAndDontRequeueRecoverer por defecto, que en MANUAL deja el mensaje sin ack.
+     */
+    @Bean
+    public MessageRecoverer reintentosAgotadosRecoverer() {
+        return new ReintentosAgotadosRecoverer();
     }
 
     // ---------- Exchange principal (mismo que declara ms-areas) ----------
@@ -104,37 +145,73 @@ public class RabbitMQConfig {
         return ExchangeBuilder.directExchange(MANTENIMIENTO_DLX).durable(true).build();
     }
 
+    // Una DLQ por cola de trabajo: "<cola>.dlq", enlazada al DLX con la routing key "<cola>.dlq".
+    // Sin argumentos propios: la retención (TTL / max-length) la fijan las políticas de rabbitmq/definitions.json.
+
     @Bean
-    public Queue mantenimientoDeadLetterQueue() {
-        return QueueBuilder.durable(MANTENIMIENTO_DLQ).build();
+    public Queue reportesMantenimientoDlq() {
+        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_DLQ).quorum().build();
     }
 
     @Bean
-    public Binding deadLetterBinding() {
-        return BindingBuilder.bind(mantenimientoDeadLetterQueue())
-                .to(mantenimientoDeadLetterExchange())
-                .with(RK_DEAD_LETTER);
+    public Binding reportesMantenimientoDlqBinding() {
+        return dlqBinding(reportesMantenimientoDlq());
     }
 
-    // ---------- Colas de consumidores (con dead letter hacia el DLX) ----------
+    @Bean
+    public Queue notificacionesCompletadoDlq() {
+        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_DLQ).quorum().build();
+    }
+
+    @Bean
+    public Binding notificacionesCompletadoDlqBinding() {
+        return dlqBinding(notificacionesCompletadoDlq());
+    }
+
+    @Bean
+    public Queue cuadrillaPodaDlq() {
+        return QueueBuilder.durable(CUADRILLA_PODA_DLQ).quorum().build();
+    }
+
+    @Bean
+    public Binding cuadrillaPodaDlqBinding() {
+        return dlqBinding(cuadrillaPodaDlq());
+    }
+
+    @Bean
+    public Queue auditoriaReportesDlq() {
+        return QueueBuilder.durable(AUDITORIA_REPORTES_DLQ).quorum().build();
+    }
+
+    @Bean
+    public Binding auditoriaReportesDlqBinding() {
+        return dlqBinding(auditoriaReportesDlq());
+    }
+
+    /** La routing key del binding es el nombre de la propia DLQ: la cola de origen hace dead-letter con esa misma clave. */
+    private Binding dlqBinding(Queue dlq) {
+        return BindingBuilder.bind(dlq).to(mantenimientoDeadLetterExchange()).with(dlq.getName());
+    }
+
+    // ---------- Colas de consumidores (con dead letter hacia el DLX, cada una a SU DLQ) ----------
 
     @Bean
     public Queue reportesMantenimientoQueue() {
-        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_QUEUE)
+        return QueueBuilder.durable(REPORTES_MANTENIMIENTO_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(REPORTES_MANTENIMIENTO_DLQ)
                 .build();
     }
 
     @Bean
     public Queue notificacionesCompletadoQueue() {
-        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_QUEUE)
+        return QueueBuilder.durable(NOTIFICACIONES_COMPLETADO_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(NOTIFICACIONES_COMPLETADO_DLQ)
                 .build();
     }
 
-    // ---------- Bindings (3) ----------
+    // ---------- Bindings de mantenimientos (3) ----------
 
     @Bean
     public Binding reportesProgramadoBinding() {
@@ -164,21 +241,21 @@ public class RabbitMQConfig {
         return ExchangeBuilder.topicExchange(REPORTES_EVENTS_EXCHANGE).durable(true).build();
     }
 
-    // ---------- Suscriptores propios de ms-reportes (dead letter → la misma DLQ del panel) ----------
+    // ---------- Suscriptores propios de ms-reportes (cada uno con su DLQ, visibles en el panel de Mensajería) ----------
 
     @Bean
     public Queue cuadrillaPodaQueue() {
-        return QueueBuilder.durable(CUADRILLA_PODA_QUEUE)
+        return QueueBuilder.durable(CUADRILLA_PODA_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(CUADRILLA_PODA_DLQ)
                 .build();
     }
 
     @Bean
     public Queue auditoriaReportesQueue() {
-        return QueueBuilder.durable(AUDITORIA_REPORTES_QUEUE)
+        return QueueBuilder.durable(AUDITORIA_REPORTES_QUEUE).quorum()
                 .deadLetterExchange(MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RK_DEAD_LETTER)
+                .deadLetterRoutingKey(AUDITORIA_REPORTES_DLQ)
                 .build();
     }
 

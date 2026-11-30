@@ -1,5 +1,7 @@
 package com.areasverdes.areas.config;
 
+import com.areasverdes.areas.event.ReintentosAgotadosRecoverer;
+import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
@@ -10,6 +12,7 @@ import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.retry.MessageRecoverer;
 import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
@@ -22,6 +25,9 @@ import com.areasverdes.areas.outbox.CallbacksPublicacion;
 
 /**
  * RabbitMQ en ms-areas. Los mensajes viajan como JSON para no compartir clases Java.
+ *
+ * Todas las colas son QUORUM (replicadas entre los nodos del clúster, ver README "Clúster de 2 nodos").
+ * Cambiar el tipo de una cola que ya existe da PRECONDITION_FAILED: hay que recrear el broker.
  *
  * - Productor de mantenimientos: solo declara su exchange; no conoce qué colas lo escuchan.
  * - Suscriptor de reportes (Pub/Sub): declara SU cola "areas.reportes.queue" enlazada con
@@ -60,6 +66,10 @@ public class RabbitMQConfig {
         return template;
     }
 
+    /**
+     * Factory por defecto (acknowledge-mode AUTO, el de spring.rabbitmq.listener.simple.*): la usa el
+     * servidor RPC (ConsultaAreaRpcServer), cuya respuesta se publica al volver el método.
+     */
     @Bean
     public SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
             SimpleRabbitListenerContainerFactoryConfigurer configurer,
@@ -69,6 +79,33 @@ public class RabbitMQConfig {
         configurer.configure(factory, connectionFactory);
         factory.setMessageConverter(jsonMessageConverter);
         return factory;
+    }
+
+    /**
+     * Factory del listener de trabajo: igual que la anterior (mismo prefetch y mismo retry de
+     * spring.rabbitmq.listener.simple.retry.*) pero con acknowledge-mode MANUAL. El listener hace basicAck al
+     * terminar bien y basicNack(requeue=false) ante un error no recuperable. Los errores recuperables suben al
+     * retry y, agotados, a ReintentosAgotadosRecoverer.
+     */
+    @Bean(name = RabbitNames.MANUAL_ACK_CONTAINER_FACTORY)
+    public SimpleRabbitListenerContainerFactory rabbitManualAckContainerFactory(
+            SimpleRabbitListenerContainerFactoryConfigurer configurer,
+            ConnectionFactory connectionFactory,
+            MessageConverter jsonMessageConverter) {
+        SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
+        configurer.configure(factory, connectionFactory);
+        factory.setMessageConverter(jsonMessageConverter);
+        factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
+        return factory;
+    }
+
+    /**
+     * Spring Boot lo toma solo (si hay un único MessageRecoverer) para el retry de los listeners. Reemplaza
+     * al RejectAndDontRequeueRecoverer por defecto, que en MANUAL deja el mensaje sin ack.
+     */
+    @Bean
+    public MessageRecoverer reintentosAgotadosRecoverer() {
+        return new ReintentosAgotadosRecoverer();
     }
 
     @Bean
@@ -89,12 +126,30 @@ public class RabbitMQConfig {
         return ExchangeBuilder.directExchange(RabbitNames.MANTENIMIENTO_DLX).durable(true).build();
     }
 
+    /** Dead letter hacia SU propia DLQ (areas.reportes.queue.dlq): la routing key es el nombre de esa DLQ. */
     @Bean
     public Queue areasReportesQueue() {
-        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_QUEUE)
+        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_QUEUE).quorum()
                 .deadLetterExchange(RabbitNames.MANTENIMIENTO_DLX)
-                .deadLetterRoutingKey(RabbitNames.RK_DEAD_LETTER)
+                .deadLetterRoutingKey(RabbitNames.AREAS_REPORTES_DLQ)
                 .build();
+    }
+
+    /**
+     * La DLQ de la cola la declara su dueño (ms-areas), no ms-reportes: así un mensaje rechazado nunca se
+     * pierde por no haber arrancado el otro servicio (un dead-letter sin binding se descarta en silencio).
+     * Sin argumentos propios; la retención la fija una política de rabbitmq/definitions.json.
+     */
+    @Bean
+    public Queue areasReportesDlq() {
+        return QueueBuilder.durable(RabbitNames.AREAS_REPORTES_DLQ).quorum().build();
+    }
+
+    @Bean
+    public Binding areasReportesDlqBinding() {
+        return BindingBuilder.bind(areasReportesDlq())
+                .to(mantenimientoDeadLetterExchange())
+                .with(RabbitNames.AREAS_REPORTES_DLQ);
     }
 
     // ---------- Servidor RPC (Request/Reply) ----------
@@ -104,10 +159,14 @@ public class RabbitMQConfig {
         return ExchangeBuilder.directExchange(RabbitNames.AREAS_RPC_EXCHANGE).durable(true).build();
     }
 
-    /** Durable y SIN dead-letter: una consulta que falla se responde con existe=false / motivo. */
+    /**
+     * Durable, quorum y SIN dead-letter: una consulta que falla se responde con existe=false / motivo.
+     * Quorum es compatible con el RPC: soporta el {@code expiration} por mensaje (una consulta sin respuesta
+     * vence igual) y el direct reply-to del cliente no depende del tipo de cola.
+     */
     @Bean
     public Queue areasConsultaQueue() {
-        return QueueBuilder.durable(RabbitNames.AREAS_CONSULTA_QUEUE).build();
+        return QueueBuilder.durable(RabbitNames.AREAS_CONSULTA_QUEUE).quorum().build();
     }
 
     @Bean

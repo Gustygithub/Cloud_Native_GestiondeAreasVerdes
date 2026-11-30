@@ -18,6 +18,55 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class RabbitMQConfigTest {
 
+    private final RabbitMQConfig config = new RabbitMQConfig();
+
+    @Test
+    void cadaColaDeTrabajoHaceDeadLetterConLaRoutingKeyDeSuPropiaDlq() {
+        assertThat(config.reportesMantenimientoQueue().getArguments())
+                .containsEntry("x-dead-letter-exchange", "areas.mantenimiento.dlx")
+                .containsEntry("x-dead-letter-routing-key", "reportes.mantenimiento.queue.dlq");
+        assertThat(config.notificacionesCompletadoQueue().getArguments())
+                .containsEntry("x-dead-letter-routing-key", "notificaciones.completado.queue.dlq");
+        assertThat(config.cuadrillaPodaQueue().getArguments())
+                .containsEntry("x-dead-letter-routing-key", "cuadrilla.poda.queue.dlq");
+        assertThat(config.auditoriaReportesQueue().getArguments())
+                .containsEntry("x-dead-letter-routing-key", "auditoria.reportes.queue.dlq");
+    }
+
+    @Test
+    void cadaDlqSeEnlazaAlDlxConSuPropioNombreComoRoutingKey() {
+        assertThat(config.reportesMantenimientoDlqBinding())
+                .satisfies(b -> {
+                    assertThat(b.getExchange()).isEqualTo("areas.mantenimiento.dlx");
+                    assertThat(b.getDestination()).isEqualTo("reportes.mantenimiento.queue.dlq");
+                    assertThat(b.getRoutingKey()).isEqualTo("reportes.mantenimiento.queue.dlq");
+                });
+        assertThat(config.notificacionesCompletadoDlqBinding().getRoutingKey()).isEqualTo("notificaciones.completado.queue.dlq");
+        assertThat(config.cuadrillaPodaDlqBinding().getRoutingKey()).isEqualTo("cuadrilla.poda.queue.dlq");
+        assertThat(config.auditoriaReportesDlqBinding().getRoutingKey()).isEqualTo("auditoria.reportes.queue.dlq");
+    }
+
+    @Test
+    void elNombreDeLaDlqSeDerivaDeLaColaConElSufijoDlq() {
+        assertThat(RabbitNames.dlqDe("reportes.mantenimiento.queue")).isEqualTo(RabbitNames.REPORTES_MANTENIMIENTO_DLQ);
+        assertThat(RabbitNames.AREAS_REPORTES_DLQ).isEqualTo("areas.reportes.queue.dlq");
+    }
+
+    @Test
+    void laFactoryManualUsaAcknowledgeModeManualYLaPorDefectoAuto() {
+        var configurer = new org.springframework.boot.autoconfigure.amqp.SimpleRabbitListenerContainerFactoryConfigurer(
+                new org.springframework.boot.autoconfigure.amqp.RabbitProperties());
+        var conexion = org.mockito.Mockito.mock(org.springframework.amqp.rabbit.connection.ConnectionFactory.class);
+        MessageConverter converter = config.jsonMessageConverter();
+
+        assertThat(config.rabbitManualAckContainerFactory(configurer, conexion, converter)
+                .createListenerContainer().getAcknowledgeMode())
+                .isEqualTo(org.springframework.amqp.core.AcknowledgeMode.MANUAL);
+        assertThat(config.rabbitListenerContainerFactory(configurer, conexion, converter)
+                .createListenerContainer().getAcknowledgeMode())
+                .isEqualTo(org.springframework.amqp.core.AcknowledgeMode.AUTO);
+    }
+
     @Test
     void deserializaElEventoDeMsAreasAlRecordLocalIgnorandoSuTypeId() {
         MessageConverter converter = new RabbitMQConfig().jsonMessageConverter();

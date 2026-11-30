@@ -30,6 +30,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class DlqLogNivelesTest {
 
+    private static final String DLQ = "reportes.mantenimiento.queue.dlq";
+
     @Mock private RabbitTemplate rabbitTemplate;
     @Mock private AmqpAdmin amqpAdmin;
 
@@ -41,7 +43,8 @@ class DlqLogNivelesTest {
 
     @BeforeEach
     void setUp() {
-        service = new DlqAdminService(rabbitTemplate, amqpAdmin, new ObjectMapper(), new DlqLock());
+        service = new DlqAdminService(rabbitTemplate, amqpAdmin, new ObjectMapper(), new DlqLock(),
+                new DlqProperties(List.of(DLQ)));
         appender.start();
         loggers.forEach(l -> {
             l.addAppender(appender);
@@ -66,12 +69,12 @@ class DlqLogNivelesTest {
 
     @Test
     void consultarYListarSeRegistranEnDebug() {
-        when(amqpAdmin.getQueueInfo("areas.mantenimiento.dlq")).thenReturn(new QueueInformation("areas.mantenimiento.dlq", 0, 0));
+        when(amqpAdmin.getQueueInfo(DLQ)).thenReturn(new QueueInformation(DLQ, 0, 0));
         when(rabbitTemplate.execute(any())).thenReturn(List.of());
 
         service.contar();
         service.listar(20);
-        new DlqAdminController(service).listar(20, null);
+        new DlqAdminController(service).listar(20, null, null);
 
         assertThat(nivelDe("[DLQ] Consulta de cantidad")).isEqualTo(Level.DEBUG);
         assertThat(nivelDe("[DLQ] Inspección")).isEqualTo(Level.DEBUG);
@@ -81,11 +84,11 @@ class DlqLogNivelesTest {
     @Test
     void reprocesarYPurgarSiguenVisibles() {
         when(rabbitTemplate.execute(any())).thenReturn(new ResultadoReproceso(1, 0));
-        when(amqpAdmin.purgeQueue("areas.mantenimiento.dlq")).thenReturn(2);
+        when(amqpAdmin.purgeQueue(DLQ)).thenReturn(2);
         DlqAdminController controller = new DlqAdminController(service);
 
-        controller.reprocesar(10, null);
-        controller.purgar(null);
+        controller.reprocesar(10, null, null);
+        controller.purgar(null, null);
 
         assertThat(nivelDe("solicitó reprocesar")).isEqualTo(Level.INFO);
         assertThat(nivelDe("[DLQ] Reproceso terminado")).isEqualTo(Level.INFO);

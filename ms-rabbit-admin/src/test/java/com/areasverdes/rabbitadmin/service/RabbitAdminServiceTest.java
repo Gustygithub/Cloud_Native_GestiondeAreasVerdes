@@ -70,7 +70,7 @@ class RabbitAdminServiceTest {
                 builder.build(),
                 new RabbitAdminProperties(
                         List.of("amq."),
-                        List.of("reportes.events", "reportes.mantenimiento.queue", "areas.mantenimiento.dlq")),
+                        List.of("reportes.events", "reportes.mantenimiento.queue", "reportes.mantenimiento.queue.dlq")),
                 new ManagementProperties(GESTION, "guest", "guest", "/", 5000));
     }
 
@@ -203,7 +203,8 @@ class RabbitAdminServiceTest {
         assertThatThrownBy(() -> servicio.eliminarCola("reportes.mantenimiento.queue", false, false))
                 .isInstanceOf(RecursoProtegidoException.class)
                 .hasMessageContaining("reportes.mantenimiento.queue");
-        assertThatThrownBy(() -> servicio.eliminarCola("areas.mantenimiento.dlq", false, false))
+        // Las DLQ por cola también son parte de la topología.
+        assertThatThrownBy(() -> servicio.eliminarCola("reportes.mantenimiento.queue.dlq", false, false))
                 .isInstanceOf(RecursoProtegidoException.class);
 
         verify(amqpAdmin, never()).deleteQueue(any(String.class));
