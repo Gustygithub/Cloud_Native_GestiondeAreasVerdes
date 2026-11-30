@@ -1,6 +1,7 @@
 package com.areasverdes.reportes.controller;
 
 import com.areasverdes.reportes.client.ServicioNoDisponibleException;
+import com.areasverdes.reportes.mensajeria.DlqNoEncontradaException;
 import com.areasverdes.reportes.rpc.AreaNoDisponibleException;
 import com.areasverdes.reportes.service.ReporteNotFoundException;
 import jakarta.persistence.EntityNotFoundException;
@@ -19,7 +20,8 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    @ExceptionHandler({EntityNotFoundException.class, ReporteNotFoundException.class})
+    /** 404: también cuando ?cola= de /api/admin/dlq no corresponde a ninguna DLQ administrada. */
+    @ExceptionHandler({EntityNotFoundException.class, ReporteNotFoundException.class, DlqNoEncontradaException.class})
     public ResponseEntity<Map<String, Object>> notFound(RuntimeException ex) {
         return errorResponse(HttpStatus.NOT_FOUND, ex.getMessage());
     }

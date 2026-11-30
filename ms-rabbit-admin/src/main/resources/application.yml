@@ -3,7 +3,12 @@ spring:
     name: ms-rabbit-admin
   # Canal AMQP: lo usa AmqpAdmin (RabbitAdmin) para declarar/eliminar colas, exchanges y bindings.
   rabbitmq:
-    addresses: ${RABBITMQ_URL:amqp://guest:guest@localhost:5672/}
+    # Los DOS nodos del clúster: si uno cae, el cliente reconecta al otro. RABBITMQ_ADDRESSES = lista "host:puerto"
+    # separada por comas; RABBITMQ_URL (un solo amqp://usuario:clave@host:puerto/) sigue valiendo y tiene prioridad
+    # sobre el valor por defecto. Usuario y clave: RABBITMQ_USER / RABBITMQ_PASSWORD (guest/guest SOLO en local).
+    addresses: ${RABBITMQ_ADDRESSES:${RABBITMQ_URL:localhost:5672,localhost:5673}}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
   jackson:
     mapper:
       # "type": "quorum" y "QUORUM" valen igual en los enums de los DTOs.
@@ -12,15 +17,18 @@ spring:
 server:
   port: ${SERVER_PORT:8083}
 
-# HTTP API de gestión de RabbitMQ (plugin rabbitmq_management, puerto 15672). AmqpAdmin no sabe
+# HTTP API de gestión de RabbitMQ (plugin rabbitmq_management). AmqpAdmin no sabe
 # LISTAR colas/exchanges/bindings; para los GET se consulta esta API con basic auth.
-# guest/guest SOLO sirve en desarrollo local. En la nube: definir RABBITMQ_MGMT_USER y
-# RABBITMQ_MGMT_PASSWORD propios y no exponer públicamente el puerto 15672 (ver README).
+# En el clúster de 2 nodos, apuntar RABBITMQ_MGMT_URL a CUALQUIERA de los dos (rabbit1: http://localhost:15672,
+# rabbit2: http://localhost:15673): ven los mismos recursos. Es UN nodo, sin failover automático: si cae,
+# cambiar la variable y reiniciar. Las operaciones de escritura (AMQP) sí usan la lista de los dos nodos.
+# guest/guest SOLO sirve en desarrollo local. En la nube: definir RABBITMQ_MGMT_USER / RABBITMQ_MGMT_PASSWORD
+# (o RABBITMQ_USER / RABBITMQ_PASSWORD) propios y no exponer públicamente el puerto 15672 (ver README).
 rabbitmq:
   management:
     url: ${RABBITMQ_MGMT_URL:http://localhost:15672}
-    user: ${RABBITMQ_MGMT_USER:guest}
-    password: ${RABBITMQ_MGMT_PASSWORD:guest}
+    user: ${RABBITMQ_MGMT_USER:${RABBITMQ_USER:guest}}
+    password: ${RABBITMQ_MGMT_PASSWORD:${RABBITMQ_PASSWORD:guest}}
     vhost: ${RABBITMQ_VHOST:/}
     timeout-ms: 5000
 
@@ -31,10 +39,9 @@ rabbit-admin:
   # Topología de la demo (ms-areas + ms-reportes): se puede CONSULTAR, pero NO ELIMINAR por esta API
   # (ni sus bindings). Nombres exactos; si se agregan colas permanentes al sistema, se suman acá.
   protegidos:
-    # Mantenimientos (ms-areas publica, ms-reportes consume) y dead letter
+    # Mantenimientos (ms-areas publica, ms-reportes consume) y dead letter exchange compartido
     - areas.mantenimiento.exchange
     - areas.mantenimiento.dlx
-    - areas.mantenimiento.dlq
     - reportes.mantenimiento.queue
     - notificaciones.completado.queue
     # Publish/Subscribe de reportes
@@ -42,6 +49,14 @@ rabbit-admin:
     - cuadrilla.poda.queue
     - auditoria.reportes.queue
     - areas.reportes.queue
+    # Una dead letter queue por cola de trabajo ("<cola>.dlq"). Reemplazan a la antigua DLQ única
+    # areas.mantenimiento.dlq, que ya no forma parte de la topología (por eso ya no está protegida: si
+    # quedó en un broker viejo se puede eliminar con esta API).
+    - reportes.mantenimiento.queue.dlq
+    - notificaciones.completado.queue.dlq
+    - cuadrilla.poda.queue.dlq
+    - auditoria.reportes.queue.dlq
+    - areas.reportes.queue.dlq
     # Request/Reply de áreas
     - areas.rpc.exchange
     - areas.consulta.queue

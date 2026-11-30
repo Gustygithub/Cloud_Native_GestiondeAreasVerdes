@@ -14,10 +14,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.areasverdes.reportes.config.RabbitNames.MANTENIMIENTO_DLQ;
-
 /**
- * Revisa periódicamente las colas de mantenimiento y registra alertas en el log.
+ * Revisa periódicamente las colas de trabajo y sus DLQ (una por cola) y registra alertas en el log.
  *
  * Solo avisa cuando el estado CAMBIA: una alerta nueva se registra una vez (WARN) y, cuando
  * desaparece, se registra la recuperación (INFO). Mientras la condición persiste no se repite.
@@ -33,7 +31,9 @@ public class MensajeriaMonitor {
 
     private final AmqpAdmin amqpAdmin;
     private final MensajeriaMonitorProperties props;
-    /** Compartido con DlqAdminService: la DLQ no se cuenta mientras una inspección/reproceso la tiene tomada. */
+    /** Las DLQ que se vigilan (mensajeria.dlq.colas): una por cola de trabajo. */
+    private final DlqProperties dlqProps;
+    /** Compartido con DlqAdminService: las DLQ no se cuentan mientras una inspección/reproceso las tiene tomadas. */
     private final DlqLock dlqLock;
     /** Outbox de ms-reportes (el de ms-areas lo vigila su propio OutboxMonitor). */
     private final OutboxService outboxService;
@@ -42,10 +42,11 @@ public class MensajeriaMonitor {
     private final Map<String, Alerta> activas = new LinkedHashMap<>();
     private EstadoMensajeria ultimoEstado = new EstadoMensajeria(null, false, List.of(), List.of());
 
-    public MensajeriaMonitor(AmqpAdmin amqpAdmin, MensajeriaMonitorProperties props, DlqLock dlqLock,
-                             OutboxService outboxService) {
+    public MensajeriaMonitor(AmqpAdmin amqpAdmin, MensajeriaMonitorProperties props, DlqProperties dlqProps,
+                             DlqLock dlqLock, OutboxService outboxService) {
         this.amqpAdmin = amqpAdmin;
         this.props = props;
+        this.dlqProps = dlqProps;
         this.dlqLock = dlqLock;
         this.outboxService = outboxService;
     }
@@ -78,12 +79,16 @@ public class MensajeriaMonitor {
                             "[RECUPERADO] " + cola + " tiene consumidores nuevamente"));
                 }
             }
-            EstadoCola dlq = dlqLock.conLock(() -> consultar(MANTENIMIENTO_DLQ, "dlq"));
-            colas.add(dlq);
-            if (dlq.mensajes() > props.umbralDlq()) {
-                detectadas.put("dlq", new Alerta(
-                        "[ALERTA] DLQ con " + dlq.mensajes() + " mensajes sin procesar",
-                        "[RECUPERADO] DLQ sin mensajes pendientes"));
+            // Una DLQ por cola de trabajo: cada una tiene su propia alerta (clave "dlq:<nombre>").
+            List<EstadoCola> estadosDlq = dlqLock.conLock(() -> dlqProps.colas().stream()
+                    .map(nombre -> consultar(nombre, "dlq")).toList());
+            for (EstadoCola dlq : estadosDlq) {
+                colas.add(dlq);
+                if (dlq.mensajes() > props.umbralDlq()) {
+                    detectadas.put("dlq:" + dlq.nombre(), new Alerta(
+                            "[ALERTA] DLQ " + dlq.nombre() + " con " + dlq.mensajes() + " mensajes sin procesar",
+                            "[RECUPERADO] DLQ " + dlq.nombre() + " sin mensajes pendientes"));
+                }
             }
         } catch (RuntimeException e) {
             // Sin broker no se pueden evaluar las colas: se conservan las alertas conocidas y se suma la de conexión.

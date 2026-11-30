@@ -7,11 +7,15 @@ import com.areasverdes.areas.event.ReporteEventListener;
 import com.areasverdes.areas.repository.AreaVerdeRepository;
 import com.areasverdes.areas.repository.ReportePendienteRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rabbitmq.client.Channel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.listener.AbstractMessageListenerContainer;
+import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -19,11 +23,16 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.Mockito.mock;
 
 /**
  * Contexto completo con H2 propia y SIN broker: el listener real contra la base real.
@@ -42,17 +51,29 @@ class ReportesPendientesIntegrationTest {
     @Autowired private ObjectMapper objectMapper;
     @Autowired private List<Queue> colas;
     @Autowired private List<Binding> bindings;
+    @Autowired private RabbitListenerEndpointRegistry registry;
 
     private static ReporteEvent evento(long reporteId, long areaId, String estado) {
         return new ReporteEvent(reporteId, areaId, "Área de prueba", "PODA", estado, "ana@example.com", Instant.now());
     }
 
+    /** Canal simulado: el listener confirma a mano (basicAck) y acá no hay broker. */
+    private final Channel channel = mock(Channel.class);
+
     private void creado(long reporteId, long areaId) {
-        listener.alRecibirEventoDeReporte(evento(reporteId, areaId, "PENDIENTE"), "reporte.creado.poda");
+        entregar(evento(reporteId, areaId, "PENDIENTE"), "reporte.creado.poda");
     }
 
     private void resuelto(long reporteId, long areaId) {
-        listener.alRecibirEventoDeReporte(evento(reporteId, areaId, "RESUELTO"), "reporte.resuelto.poda");
+        entregar(evento(reporteId, areaId, "RESUELTO"), "reporte.resuelto.poda");
+    }
+
+    private void entregar(ReporteEvent evento, String routingKey) {
+        try {
+            listener.alRecibirEventoDeReporte(evento, channel, 1L, routingKey);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /** Lo que devuelve GET /api/areas-verdes: el @Formula calculado al leer. */
@@ -132,12 +153,28 @@ class ReportesPendientesIntegrationTest {
     }
 
     @Test
+    void elListenerDeTrabajoConfirmaEnManualYElServidorRpcSigueEnAuto() {
+        Map<String, AcknowledgeMode> modos = new HashMap<>();
+        registry.getListenerContainers().forEach(c -> {
+            AbstractMessageListenerContainer container = (AbstractMessageListenerContainer) c;
+            for (String cola : container.getQueueNames()) {
+                modos.put(cola, container.getAcknowledgeMode());
+            }
+        });
+
+        assertThat(modos).containsEntry(RabbitNames.AREAS_REPORTES_QUEUE, AcknowledgeMode.MANUAL)
+                // El RPC devuelve la respuesta al volver el método: en MANUAL no se confirmaría solo.
+                .containsEntry(RabbitNames.AREAS_CONSULTA_QUEUE, AcknowledgeMode.AUTO);
+    }
+
+    @Test
     void laColaTieneDeadLetterYDosBindingsCreadoYResuelto() {
         Queue cola = colas.stream().filter(q -> q.getName().equals(RabbitNames.AREAS_REPORTES_QUEUE)).findFirst().orElseThrow();
         assertThat(cola.isDurable()).isTrue();
         assertThat(cola.getArguments())
                 .containsEntry("x-dead-letter-exchange", "areas.mantenimiento.dlx")
-                .containsEntry("x-dead-letter-routing-key", "mantenimiento.dead");
+                // Dead letter hacia SU propia DLQ: la routing key es el nombre de esa DLQ.
+                .containsEntry("x-dead-letter-routing-key", "areas.reportes.queue.dlq");
 
         List<Binding> deLaCola = bindings.stream()
                 .filter(b -> b.getDestination().equals(RabbitNames.AREAS_REPORTES_QUEUE)).toList();
@@ -145,5 +182,25 @@ class ReportesPendientesIntegrationTest {
         // Deben coincidir con los que usa TopicBindingsTest en ms-reportes.
         assertThat(deLaCola).extracting(Binding::getRoutingKey)
                 .containsExactlyInAnyOrder("reporte.creado.*", "reporte.resuelto.*");
+    }
+
+    @Test
+    void laColaDeclaraSuPropiaDlqEnlazadaAlDlxConSuNombreComoRoutingKey() {
+        Queue dlq = colas.stream().filter(q -> q.getName().equals(RabbitNames.AREAS_REPORTES_DLQ)).findFirst().orElseThrow();
+        assertThat(dlq.getName()).isEqualTo("areas.reportes.queue.dlq");
+        assertThat(dlq.isDurable()).isTrue();
+        // Solo el tipo quorum: la retención sale de las políticas del broker.
+        assertThat(dlq.getArguments()).containsOnlyKeys("x-queue-type").containsEntry("x-queue-type", "quorum");
+
+        assertThat(bindings).filteredOn(b -> b.getDestination().equals(RabbitNames.AREAS_REPORTES_DLQ))
+                .singleElement()
+                .satisfies(b -> {
+                    assertThat(b.getExchange()).isEqualTo("areas.mantenimiento.dlx");
+                    assertThat(b.getRoutingKey()).isEqualTo("areas.reportes.queue.dlq");
+                });
+        // El servidor RPC sigue SIN dead-letter (sus errores se responden, no se encolan) y también es quorum.
+        Queue rpc = colas.stream().filter(q -> q.getName().equals(RabbitNames.AREAS_CONSULTA_QUEUE)).findFirst().orElseThrow();
+        assertThat(rpc.getArguments()).doesNotContainKey("x-dead-letter-exchange").containsEntry("x-queue-type", "quorum");
+        assertThat(colas).allSatisfy(q -> assertThat(q.getArguments()).containsEntry("x-queue-type", "quorum"));
     }
 }

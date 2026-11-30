@@ -5,7 +5,12 @@ spring:
     active: ${APP_PROFILE:local}
   # Broker RabbitMQ: ms-reportes consume eventos de mantenimiento (consumidor).
   rabbitmq:
-    addresses: ${RABBITMQ_URL:amqp://guest:guest@localhost:5672/}
+    # Los DOS nodos del clúster: si uno cae, el cliente reconecta al otro. RABBITMQ_ADDRESSES = lista "host:puerto"
+    # separada por comas; RABBITMQ_URL (un solo amqp://usuario:clave@host:puerto/) sigue valiendo y tiene prioridad
+    # sobre el valor por defecto. Usuario y clave: RABBITMQ_USER / RABBITMQ_PASSWORD (guest/guest SOLO en local).
+    addresses: ${RABBITMQ_ADDRESSES:${RABBITMQ_URL:localhost:5672,localhost:5673}}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
     # Ack del productor: el broker confirma cada publicación (correlated) y devuelve las que no
     # llegan a ninguna cola (returns + mandatory). Lo usa el OutboxRelay para marcar ENVIADO.
     publisher-confirm-type: correlated
@@ -17,9 +22,12 @@ spring:
       reply-timeout: 3000ms
     listener:
       simple:
+        # AUTO es el modo de la factory por defecto. Los listeners de trabajo usan la factory
+        # "rabbitManualAckContainerFactory" (acknowledge-mode MANUAL, ver RabbitMQConfig): confirman con
+        # basicAck / basicNack ellos mismos y heredan de acá el prefetch y el retry.
         acknowledge-mode: auto
         prefetch: 10
-        # Un mensaje que agota los reintentos NO se reencola: va al DLX → DLQ.
+        # Un mensaje que agota los reintentos NO se reencola: va al DLX → DLQ (lo hace ReintentosAgotadosRecoverer).
         default-requeue-rejected: false
         retry:
           enabled: true
@@ -92,16 +100,27 @@ mensajeria:
   monitor:
     habilitado: ${MENSAJERIA_MONITOR_HABILITADO:true}
     intervalo-ms: 30000          # cada cuánto se revisan las colas
-    umbral-dlq: 0                # alerta si la DLQ tiene MÁS de N mensajes
+    umbral-dlq: 0                # alerta si ALGUNA DLQ tiene MÁS de N mensajes (cada DLQ alerta por separado)
     umbral-acumulacion: 100      # alerta si una cola de trabajo tiene MÁS de N mensajes
     min-consumidores: 1          # alerta si una cola de trabajo tiene MENOS de N consumidores
-    colas-trabajo:               # colas que se vigilan y aparecen en el panel (la DLQ se vigila siempre)
+    colas-trabajo:               # colas que se vigilan y aparecen en el panel (las DLQ de abajo se vigilan siempre)
       - reportes.mantenimiento.queue
       - notificaciones.completado.queue
       - areas.reportes.queue          # suscriptor de ms-areas (reporte.creado.*)
       - cuadrilla.poda.queue          # suscriptor de ms-reportes (reporte.creado.poda)
       - auditoria.reportes.queue      # suscriptor de ms-reportes (reporte.#)
-      - areas.consulta.queue          # servidor RPC de ms-areas (Request/Reply)
+      - areas.consulta.queue          # servidor RPC de ms-areas (Request/Reply; sin DLQ a propósito)
+
+  # Una dead letter queue por cola de trabajo ("<cola>.dlq"). Es la lista que vigila el monitor y que
+  # administra /api/admin/dlq (?cola=<dlq o cola de origen> elige una; sin parámetro, todas).
+  # Deben coincidir con las que declaran RabbitMQConfig (ms-reportes) y la de ms-areas (areas.reportes.queue.dlq).
+  dlq:
+    colas:
+      - reportes.mantenimiento.queue.dlq
+      - notificaciones.completado.queue.dlq
+      - cuadrilla.poda.queue.dlq
+      - auditoria.reportes.queue.dlq
+      - areas.reportes.queue.dlq
 
 security:
   jwt:

@@ -40,13 +40,13 @@ class DlqConfirmsBrokerIT {
     @Autowired private DlqAdminService dlqAdminService;
 
     private long enDlq() {
-        var info = amqpAdmin.getQueueInfo(RabbitNames.MANTENIMIENTO_DLQ);
+        var info = amqpAdmin.getQueueInfo(RabbitNames.REPORTES_MANTENIMIENTO_DLQ);
         return info == null ? 0 : info.getMessageCount();
     }
 
     @Test
     void reprocesarFuncionaSobreUnCanalEnModoConfirm() throws Exception {
-        amqpAdmin.purgeQueue(RabbitNames.MANTENIMIENTO_DLQ);
+        amqpAdmin.purgeQueue(RabbitNames.REPORTES_MANTENIMIENTO_DLQ);
         Map<String, Object> xDeath = Map.of(
                 "queue", RabbitNames.REPORTES_MANTENIMIENTO_QUEUE, "reason", "rejected", "count", 1L,
                 "time", new Date(), "exchange", RabbitNames.MANTENIMIENTO_EXCHANGE,
@@ -57,7 +57,7 @@ class DlqConfirmsBrokerIT {
                 .setContentType(MessageProperties.CONTENT_TYPE_JSON)
                 .setHeader("x-death", List.of(xDeath))
                 .build();
-        rabbitTemplate.send("", RabbitNames.MANTENIMIENTO_DLQ, mensaje); // directo a la DLQ
+        rabbitTemplate.send("", RabbitNames.REPORTES_MANTENIMIENTO_DLQ, mensaje); // directo a la DLQ
         for (int i = 0; i < 25 && enDlq() == 0; i++) Thread.sleep(200);
         assertThat(enDlq()).isEqualTo(1);
 

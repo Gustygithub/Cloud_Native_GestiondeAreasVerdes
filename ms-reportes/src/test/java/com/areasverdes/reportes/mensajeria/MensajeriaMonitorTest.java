@@ -17,6 +17,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doReturn;
@@ -27,7 +28,8 @@ class MensajeriaMonitorTest {
 
     private static final String REPORTES = "reportes.mantenimiento.queue";
     private static final String NOTIF = "notificaciones.completado.queue";
-    private static final String DLQ = "areas.mantenimiento.dlq";
+    private static final String DLQ = "reportes.mantenimiento.queue.dlq";
+    private static final String DLQ_NOTIF = "notificaciones.completado.queue.dlq";
 
     @Mock
     private AmqpAdmin amqpAdmin;
@@ -39,14 +41,20 @@ class MensajeriaMonitorTest {
     @BeforeEach
     void setUp() {
         monitor = new MensajeriaMonitor(amqpAdmin, new MensajeriaMonitorProperties(true, 30000, 0, 100, 1,
-                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")), new DlqLock(), outboxService);
+                List.of("reportes.mantenimiento.queue", "notificaciones.completado.queue")),
+                new DlqProperties(List.of(DLQ, DLQ_NOTIF)), new DlqLock(), outboxService);
     }
 
     private void colas(int reportes, int consReportes, int notif, int consNotif, int dlq) {
+        colas(reportes, consReportes, notif, consNotif, dlq, 0);
+    }
+
+    private void colas(int reportes, int consReportes, int notif, int consNotif, int dlq, int dlqNotif) {
         // doReturn (y no when) para poder re-stubear aunque el mock esté configurado para lanzar.
         doReturn(new QueueInformation(REPORTES, reportes, consReportes)).when(amqpAdmin).getQueueInfo(REPORTES);
         doReturn(new QueueInformation(NOTIF, notif, consNotif)).when(amqpAdmin).getQueueInfo(NOTIF);
         doReturn(new QueueInformation(DLQ, dlq, 0)).when(amqpAdmin).getQueueInfo(DLQ);
+        doReturn(new QueueInformation(DLQ_NOTIF, dlqNotif, 0)).when(amqpAdmin).getQueueInfo(DLQ_NOTIF);
     }
 
     private static int ocurrencias(String texto, String buscado) {
@@ -61,7 +69,13 @@ class MensajeriaMonitorTest {
 
         assertThat(estado.brokerDisponible()).isTrue();
         assertThat(estado.alertas()).isEmpty();
-        assertThat(estado.colas()).hasSize(3);
+        // 2 colas de trabajo + una DLQ por cada una.
+        assertThat(estado.colas()).extracting(EstadoCola::nombre, EstadoCola::tipo)
+                .containsExactly(
+                        tuple(REPORTES, "trabajo"),
+                        tuple(NOTIF, "trabajo"),
+                        tuple(DLQ, "dlq"),
+                        tuple(DLQ_NOTIF, "dlq"));
         assertThat(salida.getOut()).doesNotContain("[ALERTA]");
     }
 
@@ -71,14 +85,34 @@ class MensajeriaMonitorTest {
         monitor.revisar();
         monitor.revisar(); // mismo estado: no se repite
 
-        assertThat(ocurrencias(salida.getOut(), "[ALERTA] DLQ con 3 mensajes sin procesar")).isEqualTo(1);
-        assertThat(monitor.ultimoEstado().alertas()).containsExactly("[ALERTA] DLQ con 3 mensajes sin procesar");
+        assertThat(ocurrencias(salida.getOut(), "[ALERTA] DLQ " + DLQ + " con 3 mensajes sin procesar")).isEqualTo(1);
+        assertThat(monitor.ultimoEstado().alertas()).containsExactly("[ALERTA] DLQ " + DLQ + " con 3 mensajes sin procesar");
 
         colas(0, 1, 0, 1, 0);
         EstadoMensajeria recuperado = monitor.revisar();
 
         assertThat(recuperado.alertas()).isEmpty();
-        assertThat(ocurrencias(salida.getOut(), "[RECUPERADO] DLQ sin mensajes pendientes")).isEqualTo(1);
+        assertThat(ocurrencias(salida.getOut(), "[RECUPERADO] DLQ " + DLQ + " sin mensajes pendientes")).isEqualTo(1);
+    }
+
+    @Test
+    void cadaDlqAlertaPorSeparadoYSeRecuperaPorSeparado(CapturedOutput salida) {
+        colas(0, 1, 0, 1, 2, 5);
+
+        EstadoMensajeria estado = monitor.revisar();
+
+        assertThat(estado.alertas()).containsExactly(
+                "[ALERTA] DLQ " + DLQ + " con 2 mensajes sin procesar",
+                "[ALERTA] DLQ " + DLQ_NOTIF + " con 5 mensajes sin procesar");
+
+        // Se vacía solo la de notificaciones: la otra sigue alertando y no se repite su aviso.
+        colas(0, 1, 0, 1, 2, 0);
+        EstadoMensajeria parcial = monitor.revisar();
+
+        assertThat(parcial.alertas()).containsExactly("[ALERTA] DLQ " + DLQ + " con 2 mensajes sin procesar");
+        assertThat(salida.getOut()).contains("[RECUPERADO] DLQ " + DLQ_NOTIF + " sin mensajes pendientes")
+                .doesNotContain("[RECUPERADO] DLQ " + DLQ + " sin mensajes");
+        assertThat(ocurrencias(salida.getOut(), "[ALERTA] DLQ " + DLQ + " con 2")).isEqualTo(1);
     }
 
     @Test

@@ -26,7 +26,7 @@ Cloud_Native_GestiondeAreasVerdes/
   ms-kafka-admin/  Microservicio administrador de Kafka: tópicos, configs y consumer groups por REST
                    (Spring Boot 3, puerto 8085, sin base de datos)
   frontend/        Angular 19 + @azure/msal-angular
-  docker-compose.yml        RabbitMQ 4.2 (broker de mensajería, solo desarrollo local)
+  docker-compose.yml        Clúster RabbitMQ de 2 nodos (rabbit1 + rabbit2, solo desarrollo local); variables en .env.example
   docker-compose-kafka.yml  ZooKeeper + 3 brokers Kafka + kafka-init + Kafka UI (solo desarrollo local)
   scripts/kafka/            Scripts replicables: crear tópicos, describir clúster/lag, cambiar config, reset de offsets
 ```
@@ -420,11 +420,17 @@ mensaje llega a las colas cuyo binding tiene exactamente su routing key.
      PROGRAMADO → EN_MANTENIMIENTO            "[NOTIFICACIÓN] Reporte #X resuelto,
      COMPLETADO → RESUELTO                     avisar a <email>"
              │                                        │
-             └──── mensaje rechazado tras 3 intentos ─┘
-                              │  x-dead-letter-exchange
-                              ▼
-          areas.mantenimiento.dlx (direct) ──rk: mantenimiento.dead──▶ areas.mantenimiento.dlq
+             │  NACK (no recuperable) o 3 intentos fallidos │
+             │  x-dead-letter-exchange + routing key propia │
+             ▼                                        ▼
+          areas.mantenimiento.dlx (direct)
+             ├─ rk: reportes.mantenimiento.queue.dlq ────▶ reportes.mantenimiento.queue.dlq
+             └─ rk: notificaciones.completado.queue.dlq ─▶ notificaciones.completado.queue.dlq
 ```
+
+Cada cola de trabajo tiene **su propia DLQ** (`<cola>.dlq`), enlazada al DLX con su nombre
+como routing key: lo que muere en una cola llega solo a su DLQ (ver
+[Confirmación manual y una DLQ por cola](#confirmación-manual-y-una-dlq-por-cola)).
 
 | Pieza | Dónde |
 |---|---|
@@ -440,13 +446,94 @@ Detalles:
 - Los mensajes viajan como **JSON** (`Jackson2JsonMessageConverter`). ms-reportes usa
   `TypePrecedence.INFERRED`: ignora el header `__TypeId__` (que trae la clase de ms-areas)
   y deserializa al tipo del parámetro del listener. No se comparten clases Java.
-- Listener: `acknowledge-mode: auto`, `prefetch: 10`, **3 intentos** con backoff
-  (1 s, 2 s) y `default-requeue-rejected: false`; si sigue fallando, el mensaje va a la
-  **DLQ** en vez de reintentarse en bucle (p. ej. un `estado` desconocido: se rechaza con
-  `AmqpRejectAndDontRequeueException` y, agotados los intentos, termina en la DLQ).
+- Listeners de trabajo: confirmación **manual** (`basicAck` / `basicNack`), `prefetch: 10`, **3 intentos**
+  con backoff (1 s, 2 s) y `default-requeue-rejected: false`. Un error no recuperable (p. ej. un
+  `estado` desconocido) se rechaza de inmediato con `basicNack(requeue=false)`; uno recuperable se
+  reintenta y, agotados los intentos, va a la **DLQ de su cola** en vez de reintentarse en bucle.
+  Detalle en [Confirmación manual y una DLQ por cola](#confirmación-manual-y-una-dlq-por-cola).
 - Los mensajes no traen JWT: el listener llama a `ReporteService`, que no tiene
   `@PreAuthorize` (los roles se chequean solo en el controller). Ese camino no se expone
   por REST.
+
+### Confirmación manual y una DLQ por cola
+
+#### ACK explícito (`acknowledge-mode: MANUAL`)
+
+Los listeners de **trabajo** (`actualizarReportes`, `notificarCiudadanos`, `avisarCuadrillaPoda`,
+`auditar` en ms-reportes y `alRecibirEventoDeReporte` en ms-areas) usan la container factory
+`rabbitManualAckContainerFactory`: reciben el `Channel` y el `DELIVERY_TAG` y confirman cada mensaje
+ellos mismos. El servidor RPC (`ConsultaAreaRpcServer`) **sigue en `auto`**: su respuesta se publica al
+volver el método, y ahí el container confirma solo. La factory manual hereda de
+`spring.rabbitmq.listener.simple.*` el `prefetch` y el retry.
+
+Cada mensaje termina en **una** de estas decisiones, y todas quedan en el log
+([`ConfirmacionManual`](ms-reportes/src/main/java/com/areasverdes/reportes/mensajeria/ConfirmacionManual.java)):
+
+| Situación | Decisión | Log |
+|---|---|---|
+| Se procesó bien | `basicAck(tag, false)` | `[ACK] cola=… tag=… procesado correctamente (intento 1/3)` |
+| Error **no recuperable**: estado de mantenimiento desconocido, routing key inesperada, área inexistente, evento sin `reporteId`/`areaVerdeId`, cuerpo vacío | `basicNack(tag, false, requeue=false)` → DLQ de la cola, **sin gastar reintentos** | `[NACK] cola=… tag=… error no recuperable: … → va a la DLQ <cola>.dlq` |
+| Error **recuperable** (BD caída, timeout…) | la excepción sube al retry del container (3 intentos, backoff 1 s y 2 s) | `[REINTENTO] cola=… intento 1/3 falló (…): se reintentará con backoff` |
+| Reintentos agotados | `basicNack(requeue=false)` → DLQ de la cola | `[REINTENTO] … intento 3/3 … fue el último` y `[DLQ] cola=… reintentos agotados (…) → basicNack sin reencolar → DLQ <cola>.dlq` |
+
+**Por qué hay un `MessageRecoverer` propio** ([`ReintentosAgotadosRecoverer`](ms-reportes/src/main/java/com/areasverdes/reportes/mensajeria/ReintentosAgotadosRecoverer.java)).
+En `MANUAL` el container solo hace `basicNack` cuando la excepción que le llega es, ella misma, una
+`AmqpRejectAndDontRequeueException` con `rejectManual=true`. El recoverer por defecto de Spring Boot
+(`RejectAndDontRequeueRecoverer`) la **envuelve** en una `ListenerExecutionFailedException`: en `auto` no
+importa, pero en `MANUAL` el container no haría nada y el mensaje quedaría **sin ack** (*unacked*) hasta
+cerrar el canal. El recoverer propio lanza la excepción directamente; Spring Boot lo toma solo por ser el
+único bean `MessageRecoverer`. Un test unitario documenta ambos comportamientos.
+
+**Comprobado contra un RabbitMQ real** (`ConfirmacionManualBrokerIT` en ms-reportes y ms-areas, ver
+[Pruebas contra un broker real](#prueba-contra-un-broker-real-opcional)): al detener los consumidores, los
+mensajes que quedaran sin ack volverían a su cola; en los tres casos la cola de origen queda en 0.
+Un éxito da un solo `[ACK]`; un error no recuperable, un solo `[NACK]` y ningún `[REINTENTO]`; uno
+recuperable, **exactamente 3** `[REINTENTO]` (no 3×3) y un `[DLQ]`.
+
+#### Una dead letter queue por cola
+
+| Cola de trabajo | DLQ | Routing key en `areas.mantenimiento.dlx` | La declara |
+|---|---|---|---|
+| `reportes.mantenimiento.queue` | `reportes.mantenimiento.queue.dlq` | `reportes.mantenimiento.queue.dlq` | ms-reportes |
+| `notificaciones.completado.queue` | `notificaciones.completado.queue.dlq` | `notificaciones.completado.queue.dlq` | ms-reportes |
+| `cuadrilla.poda.queue` | `cuadrilla.poda.queue.dlq` | `cuadrilla.poda.queue.dlq` | ms-reportes |
+| `auditoria.reportes.queue` | `auditoria.reportes.queue.dlq` | `auditoria.reportes.queue.dlq` | ms-reportes |
+| `areas.reportes.queue` | `areas.reportes.queue.dlq` | `areas.reportes.queue.dlq` | **ms-areas** |
+| `areas.consulta.queue` (RPC) | — (sin DLQ a propósito: los errores se responden) | — | ms-areas |
+
+- La routing key con la que cada cola hace dead-letter es **el nombre de su DLQ** (`RabbitNames.dlqDe(cola)`),
+  así que un mensaje muerto llega solo a la DLQ de su cola de origen. Las DLQ son durables y sin argumentos
+  propios; su retención sale de la política `retencion-dlq` (ver [Retención](#políticas-de-retención)).
+- Quien declara una cola declara también su DLQ y su binding: un dead-letter sin binding se **descarta en
+  silencio**, y así no depende de qué servicio arrancó primero.
+- Los nombres están en `RabbitNames` (uno por servicio) y la lista que administra y vigila ms-reportes, en
+  `mensajeria.dlq.colas` del `application.yml`. ms-rabbit-admin las tiene [protegidas](#recursos-protegidos).
+- Los endpoints `/api/admin/dlq` aceptan `?cola=` (ver [Endpoints](#endpoints-solo-rol-admin)); sin parámetro
+  actúan sobre todas, así que el panel de Mensajería funciona igual.
+
+#### ⚠ Migración: borrar las colas viejas antes de arrancar
+
+Cambiar los argumentos de una cola que **ya existe** en el broker da `PRECONDITION_FAILED`. Las colas de
+trabajo cambian su `x-dead-letter-routing-key` (antes todas usaban `mantenimiento.dead`), así que un broker
+levantado con la versión anterior rechaza a los servicios al declararlas:
+
+```
+PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-routing-key' for queue 'areas.reportes.queue' in vhost '/':
+received 'areas.reportes.queue.dlq' but current is 'mantenimiento.dead'
+```
+
+Hay que partir de un broker sin esas colas. Con el de `docker compose`, **con los servicios detenidos**:
+
+```bash
+docker compose down -v     # borra el contenedor Y el volumen rabbitmq_data (colas y mensajes pendientes)
+docker compose up -d       # vuelve a importar usuarios y políticas desde rabbitmq/definitions.json
+```
+
+`-v` elimina los mensajes que hubiera en las colas, incluida la antigua `areas.mantenimiento.dlq`. Si no
+querés perder el broker, borrá a mano (panel *Queues*, o `rabbitmqctl delete_queue <nombre>`) las 5 colas de
+trabajo (`reportes.mantenimiento.queue`, `notificaciones.completado.queue`, `cuadrilla.poda.queue`,
+`auditoria.reportes.queue`, `areas.reportes.queue`) y la `areas.mantenimiento.dlq`. La API de ms-rabbit-admin
+**no** sirve para esto: las 5 colas de trabajo están protegidas.
 
 ### Levantar el broker
 
@@ -454,13 +541,65 @@ Detalles:
 docker compose up -d
 ```
 
-Levanta `rabbitmq:4.2-management` (AMQP en `5672`, panel en `15672`, usuario/clave
-`guest`/`guest`, datos en el volumen `rabbitmq_data`) e importa al arrancar
-`rabbitmq/definitions.json` (usuario `guest` + políticas de retención, ver
-[Retención](#políticas-de-retención)). Esperá a que `docker compose ps`
-lo muestre como `healthy`. La topología la crea ms-reportes al conectarse, así que
-**arrancá ms-reportes antes de publicar**: si el exchange no tiene colas enlazadas, los
-mensajes se descartan.
+Levanta el **clúster de 2 nodos** `rabbit1` + `rabbit2` (`rabbitmq:4.2-management`; ver
+[Clúster de 2 nodos](#clúster-de-2-nodos)): AMQP en `5672` y `5673`, panel en `15672` y `15673`,
+usuario/clave desde `.env` (por defecto `guest`/`guest`, solo local). Esperá a que `docker compose ps` muestre
+ambos como `healthy`. Las colas las crean los servicios al conectarse, así que **arrancá ms-reportes y ms-areas
+antes de publicar**: si el exchange no tiene colas enlazadas, los mensajes se descartan.
+
+## Clúster de 2 nodos
+
+`docker-compose.yml` define `rabbit1` y `rabbit2` con hostnames fijos, la misma cookie de Erlang, volúmenes
+propios y healthcheck. [`rabbitmq/cluster-entrypoint.sh`](rabbitmq/cluster-entrypoint.sh) hace que `rabbit2` ejecute
+`stop_app` / `join_cluster rabbit@rabbit1` / `start_app` (no repite el join si ya es miembro) y que **ambos** nodos
+importen las políticas de `rabbitmq/definitions.json`. El usuario lo crea la imagen desde `RABBITMQ_USER` /
+`RABBITMQ_PASSWORD`. Las colas de trabajo, las 5 DLQ y la cola RPC son **quorum** (2 réplicas).
+
+```bash
+cp .env.example .env            # opcional en local; en la nube CAMBIAR usuario, clave y cookie
+docker compose down -v          # SOLO si ya tenías el broker anterior: hay que recrear contenedores y volúmenes
+docker compose up -d && docker compose ps
+```
+
+**Demostrarlo**: `docker compose exec rabbit1 rabbitmqctl cluster_status` (2 nodos en *Running Nodes*);
+consolas http://localhost:15672 y http://localhost:15673 (*Overview → Nodes* lista los dos);
+`docker compose exec rabbit1 rabbitmqctl list_queues name type members online leader` (todas `quorum` con
+`[rabbit@rabbit1, rabbit@rabbit2]`). Los servicios usan `RABBITMQ_ADDRESSES` (por defecto
+`localhost:5672,localhost:5673`) y reconectan al otro nodo; ms-rabbit-admin consulta la API de gestión de UN nodo
+(`RABBITMQ_MGMT_URL`, `http://localhost:15673` para rabbit2).
+
+**Credenciales en la nube**: `guest`/`guest` es solo para local. Definir `RABBITMQ_USER`, `RABBITMQ_PASSWORD` y
+`RABBITMQ_ERLANG_COOKIE` propios (`.env` está en `.gitignore`) y **no exponer 5672 ni 15672 al público**.
+
+### Decisiones sobre colas quorum (verificadas contra el broker)
+
+- **Políticas**: `message-ttl` y `max-length` de `retencion-trabajo` / `retencion-dlq` siguen aplicando a colas quorum
+  (TTL por política probado: el mensaje vence y llega a la DLQ).
+- **`delivery-limit` en las DLQ**: en una cola quorum cada reencolado cuenta como entrega y pasado el límite
+  (20 por defecto) el mensaje se descarta. `DlqAdminService` inspecciona con `basicGet` + `basicNack(requeue=true)`; sin
+  remedio, un mensaje desaparecía antes de ~40 inspecciones. **Se eligió** `delivery-limit: -1` en `retencion-dlq` (las
+  DLQ siguen replicadas). `ClusterBrokerIT` inspecciona 60 veces y comprueba que el mensaje sigue ahí (falla sin la política).
+- **Cola RPC** (`areas.consulta.queue`): también quorum; es compatible (el `expiration` por mensaje vence igual; probado con
+  `AreasRpcBrokerIT` con y sin ms-areas).
+- **Contadores con retraso**: en colas quorum los conteos (`getQueueInfo`, `rabbitmqctl list_queues`) se actualizan con
+  unos segundos de retraso; el panel puede mostrar un valor ligeramente atrasado.
+
+### ⚠ Tolerancia a fallos con 2 nodos: lo que realmente pasa
+
+Probado apagando `rabbit2` (`docker compose stop rabbit2`): **con un solo nodo vivo las colas quorum no tienen mayoría
+(2 de 2)**. La conexión AMQP y `queueDeclarePassive` funcionan, pero las publicaciones **no se confirman** y la API de
+gestión de `rabbit1` se cuelga. No se pierde nada: al volver `rabbit2` todo se recupera y se confirma de nuevo (el
+outbox de ms-areas/ms-reportes reintenta lo no confirmado). Es decir, **2 nodos dan réplica de los datos, no
+disponibilidad ante la caída de un nodo**; para eso hace falta un tercer nodo (mayoría 2 de 3). No se agregó por no estar
+en el alcance pedido.
+
+### Pendiente (retomar)
+
+- Terminar de actualizar el resto del README: referencias a `RABBITMQ_URL`, a "usuario guest en definitions.json" y a
+  `rabbitmq_data` (secciones Retención, Producción y ms-rabbit-admin) para que hablen de `RABBITMQ_ADDRESSES`, del script y de `rabbit1_data`/`rabbit2_data`.
+- Faltan Dockerfiles / compose de los microservicios y del frontend (no existen en el repo).
+- Decidir si se agrega un 3.er nodo para tolerancia real.
+- Los ITs que dejan listeners vivos se corren de a uno (`-Dtest=<IT>`).
 
 ### Probar el flujo de punta a punta
 
@@ -483,8 +622,8 @@ mensajes se descartan.
    - *Queues*: las 3 colas, con los mensajes publicados/entregados en los gráficos.
    - Para ver el dead letter, publicá a mano desde el exchange un mensaje con routing key
      `mantenimiento.programado`, propiedad `content_type = application/json` y payload
-     `{"mantenimientoId":1,"reporteIds":[1],"estado":"CANCELADO"}`: tras 3 intentos
-     termina en `areas.mantenimiento.dlq`.
+     `{"mantenimientoId":1,"reporteIds":[1],"estado":"CANCELADO"}`: el listener lo rechaza de
+     inmediato (`[NACK]`, sin reintentos) y termina en `reportes.mantenimiento.queue.dlq`.
 
 ### Producción
 
@@ -521,12 +660,17 @@ responde → **503**.
 
 | Método | Ruta | Qué hace |
 |---|---|---|
-| GET | `/api/admin/dlq/count` | Cantidad de mensajes en `areas.mantenimiento.dlq` (`getQueueInfo`) |
-| GET | `/api/admin/dlq?limit=20` | Lista mensajes **sin consumirlos**: body (JSON si se puede), contentType y `x-death` |
-| POST | `/api/admin/dlq/reprocesar?limit=N` | Republica cada mensaje **solo en la cola donde falló** y lo saca de la DLQ |
-| DELETE | `/api/admin/dlq` | Purga la DLQ; devuelve cuántos se eliminaron |
-| GET | `/api/admin/mensajeria/estado` | Mensajes y consumidores por cola + alertas activas |
+| GET | `/api/admin/dlq/count[?cola=]` | Cantidad de mensajes (`getQueueInfo`): `{cola, mensajes, colas}`; `mensajes` es el total de las DLQ abarcadas y `colas` el detalle por DLQ |
+| GET | `/api/admin/dlq?limit=20[&cola=]` | Lista mensajes **sin consumirlos**: body (JSON si se puede), contentType y `x-death`. El `limit` es el total entre las DLQ abarcadas |
+| POST | `/api/admin/dlq/reprocesar?limit=N[&cola=]` | Republica cada mensaje **solo en la cola donde falló** y lo saca de su DLQ |
+| DELETE | `/api/admin/dlq[?cola=]` | Purga las DLQ abarcadas; devuelve cuántos se eliminaron en total |
+| GET | `/api/admin/mensajeria/estado` | Mensajes y consumidores por cola (trabajo y **cada DLQ**) + alertas activas |
 | GET/POST | `/api/admin/dlq/simular-falla?activo=true\|false` | Interruptor de falla simulada (**solo perfil `local`**) |
+
+**`?cola=` (opcional)**: el nombre de una DLQ (`cuadrilla.poda.queue.dlq`) o el de su cola de origen
+(`cuadrilla.poda.queue`). **Sin parámetro, cada endpoint opera sobre todas las DLQ**, que es lo que usa el
+panel Angular (no necesita cambios); con una cola desconocida responde **404** listando las válidas. Una DLQ
+que todavía no existe en el broker (p. ej. la de ms-areas antes de que arranque) cuenta como vacía.
 
 `limit` va de 1 a 500. Cada acción queda en el log con el prefijo `[DLQ]` y el usuario
 que la pidió, p. ej. `[DLQ] admin@... solicitó reprocesar hasta 500 mensaje(s)`.
@@ -562,7 +706,7 @@ entrada por cada par (cola, motivo), la más reciente primero:
 
 El reproceso usa el campo `queue` de `x-death`: es la única forma de saber a qué cola
 devolver el mensaje, porque el envelope en la DLQ solo trae la routing key de dead-letter
-(`mantenimiento.dead`, que lleva al DLX). `exchange` y `routing-keys` se muestran en el panel
+(el nombre de la propia DLQ, que lleva al DLX). `exchange` y `routing-keys` se muestran en el panel
 como referencia, pero **no** se usan para republicar.
 
 **¿Por qué el exchange por defecto y no el original?** Republicar en
@@ -583,18 +727,18 @@ cambiar en caliente sin tocar las colas ni el código. Están en
 
 | Política | Pattern | `message-ttl` | `max-length` | Por qué |
 |---|---|---|---|---|
-| `retencion-dlq` | `^areas\.mantenimiento\.dlq$` | 604800000 (7 días) | 1000 | Da una semana para revisar y reprocesar; el tope evita que una falla masiva llene el disco |
+| `retencion-dlq` | `^(reportes\.mantenimiento\|notificaciones\.completado\|areas\.reportes\|cuadrilla\.poda\|auditoria\.reportes)\.queue\.dlq$` | 604800000 (7 días) | 1000 | Da una semana para revisar y reprocesar; el tope evita que una falla masiva llene el disco. Se aplica a **cada** una de las 5 DLQ (el tope es por cola) |
 | `retencion-trabajo` | `^(reportes\.mantenimiento\|notificaciones\.completado\|areas\.reportes\|cuadrilla\.poda\|auditoria\.reportes)\.queue$` | 86400000 (24 h) | 10000 | Un evento de más de un día ya no es "en tiempo real": mejor que vaya a la DLQ para revisarlo. Cubre las 5 colas de trabajo (mantenimientos y suscriptores Pub/Sub) |
 
 - Como las colas de trabajo tienen `x-dead-letter-exchange`, un mensaje que **expira** o se
   descarta por **max-length** no se pierde: llega a la DLQ con `reason` `expired` o `maxlen`.
-- En la DLQ (que no tiene DLX) lo que vence a los 7 días, o lo más viejo al superar 1000
+- En las DLQ (que no tienen DLX) lo que vence a los 7 días, o lo más viejo al superar 1000
   mensajes (`overflow: drop-head`, el comportamiento por defecto), **se descarta**.
 - `definitions.json` incluye el usuario `guest` con permisos sobre `/`: cuando hay
   definiciones para cargar, RabbitMQ **no** crea el usuario por defecto.
 
 Ver las políticas: panel → *Admin → Policies*, o
-`docker exec areasverdes-rabbitmq rabbitmqctl list_policies`.
+`docker compose exec rabbit1 rabbitmqctl list_policies`.
 
 #### Aplicar un cambio de política sin recrear el contenedor
 
@@ -603,11 +747,11 @@ levantado cuando se agregaron las colas de [Publish/Subscribe](#publishsubscribe
 de `retencion-trabajo`, aplicalo en caliente (mismo nombre de política = se reemplaza):
 
 ```bash
-docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+docker compose exec rabbit1 rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
 ```
 
 Verificalo con `rabbitmqctl list_queues name policy`: las 5 colas de trabajo deben mostrar
-`retencion-trabajo` y la DLQ `retencion-dlq`. Las colas no se tocan: la política se aplica
+`retencion-trabajo` y cada DLQ `retencion-dlq`. Las colas no se tocan: la política se aplica
 sobre las existentes sin `PRECONDITION_FAILED`.
 
 #### Demostrar la expiración en vivo (sin reiniciar)
@@ -615,19 +759,19 @@ sobre las existentes sin `PRECONDITION_FAILED`.
 1. Bajá el TTL de `retencion-trabajo` a 30 s (desde el panel, *Admin → Policies →
    retencion-trabajo*, cambiando `message-ttl` a `30000`, o por consola):
    ```bash
-   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
+   docker compose exec rabbit1 rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":30000,"max-length":10000}' --apply-to queues
    ```
 2. **Detené ms-reportes** (Ctrl+C) para que nadie consuma la cola.
 3. Programá un mantenimiento desde el Panel Admin (ms-areas publica igual: no depende de ms-reportes).
 4. Esperá 30 s. En el panel de RabbitMQ, `reportes.mantenimiento.queue` pasa de 1 a 0
-   mensajes y `areas.mantenimiento.dlq` de 0 a 1.
+   mensajes y `reportes.mantenimiento.queue.dlq` de 0 a 1.
 5. Volvé a levantar ms-reportes y mirá la sección **Mensajería → Mensajes fallidos (DLQ)**:
    motivo **Expirado (TTL)**. Con *Reprocesar todos* se aplica normalmente.
 6. **Restaurá la política** (24 h):
    ```bash
-   docker exec areasverdes-rabbitmq rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
+   docker compose exec rabbit1 rabbitmqctl set_policy retencion-trabajo '^(reportes\.mantenimiento|notificaciones\.completado|areas\.reportes|cuadrilla\.poda|auditoria\.reportes)\.queue$' '{"message-ttl":86400000,"max-length":10000}' --apply-to queues
    ```
-   También se restaura sola con `docker compose restart rabbitmq` (vuelve a importar
+   También se restaura sola con `docker compose restart rabbit1 rabbit2` (vuelve a importar
    `definitions.json`).
 
 ### Alertas
@@ -638,7 +782,7 @@ revisa las colas cada 30 s (`@Scheduled`, habilitado con `@EnableScheduling` en
 
 | Condición | Log |
 |---|---|
-| DLQ con más de `umbral-dlq` mensajes | `WARN [ALERTA] DLQ con N mensajes sin procesar` |
+| Alguna DLQ con más de `umbral-dlq` mensajes (cada DLQ alerta por separado) | `WARN [ALERTA] DLQ <cola>.dlq con N mensajes sin procesar` |
 | Cola de trabajo con más de `umbral-acumulacion` mensajes | `WARN [ALERTA] Acumulación en <cola>` |
 | Cola de trabajo con menos de `min-consumidores` | `WARN [ALERTA] <cola> sin consumidores` |
 | El broker no responde | `WARN [ALERTA] No se puede conectar con RabbitMQ: ...` |
@@ -665,9 +809,11 @@ mensajeria:
 
 El listener usa `prefetch: 10`: RabbitMQ le entrega hasta 10 mensajes sin confirmar a la vez
 por consumidor (buen equilibrio entre rendimiento y reparto si hubiera varias instancias).
-Con `acknowledge-mode: auto`, cada mensaje se confirma al terminar bien el listener. Si
-falla, se reintenta **3 veces** dentro del consumidor (backoff 1 s → 2 s) y luego se rechaza
-con `requeue=false` (`default-requeue-rejected: false`) → DLX → DLQ con `reason: rejected`.
+Los listeners de trabajo confirman en modo **MANUAL** (ver
+[Confirmación manual y una DLQ por cola](#confirmación-manual-y-una-dlq-por-cola)): `basicAck` al
+terminar bien, `basicNack(requeue=false)` ante un error no recuperable. Si el error es recuperable se
+reintenta **3 veces** dentro del consumidor (backoff 1 s → 2 s) y luego se rechaza con `requeue=false`
+(`default-requeue-rejected: false`) → DLX → la DLQ de esa cola, con `reason: rejected`.
 
 ### Simular una falla transitoria (perfil `local`)
 
@@ -681,21 +827,23 @@ procesar.
 Requisitos: `docker compose up -d`, ms-reportes, ms-areas y el frontend levantados
 (ver [Cómo correrlo local](#cómo-correrlo-local)), sesión iniciada como **Admin**.
 
-1. **Estado sano**: Panel Admin → **Mensajería**. Las dos colas de trabajo con 1 consumidor,
-   DLQ en 0, sin alertas.
+1. **Estado sano**: Panel Admin → **Mensajería**. Las colas de trabajo con 1 consumidor,
+   todas las DLQ en 0, sin alertas.
 2. **Falla transitoria**: activá **Simular falla**. Programá un mantenimiento.
-   - Log de ms-reportes: el mismo evento se recibe 3 veces (a los 0 s, 1 s y 3 s) y luego
-     `Retries exhausted ... RejectAndDontRequeueRecoverer`.
+   - Log de ms-reportes: el mismo evento se recibe 3 veces (a los 0 s, 1 s y 3 s), con
+     `[REINTENTO] … intento 1/3`, `2/3` y `3/3 … fue el último`, y luego
+     `[DLQ] cola=reportes.mantenimiento.queue … reintentos agotados … → DLQ reportes.mantenimiento.queue.dlq`.
    - **Actualizar** → aparece en *Mensajes fallidos (DLQ)*: origen `reportes.mantenimiento.queue`,
-     motivo **Rechazado**, routing key `mantenimiento.programado`.
-   - Hasta 30 s después, log: `[ALERTA] DLQ con 1 mensajes sin procesar` (y la alerta
-     destacada en el panel).
+     motivo **Rechazado**, routing key `mantenimiento.programado`. Solo esa DLQ suma (en *Estado de colas*
+     las demás siguen en 0).
+   - Hasta 30 s después, log: `[ALERTA] DLQ reportes.mantenimiento.queue.dlq con 1 mensajes sin procesar`
+     (y la alerta destacada en el panel).
    - El reporte sigue `PENDIENTE` (el mantenimiento sí quedó programado: consistencia eventual).
 3. **Recuperación**: desactivá **Simular falla** → **Reprocesar todos**.
    - Log: `[DLQ] Reprocesado (tag N) → cola 'reportes.mantenimiento.queue' (exchange por defecto; routing key original 'mantenimiento.programado')`
      y el listener lo procesa.
    - El reporte pasa a `EN_MANTENIMIENTO`, la DLQ queda en 0 y en el siguiente ciclo:
-     `[RECUPERADO] DLQ sin mensajes pendientes`.
+     `[RECUPERADO] DLQ reportes.mantenimiento.queue.dlq sin mensajes pendientes`.
 4. **Consumidor caído**: detené ms-reportes. En el panel de RabbitMQ las colas quedan con 0
    consumidores. Al volver a levantarlo, el monitor arranca en limpio. (Para ver la alerta
    `sin consumidores` en el log sin bajar todo ms-reportes, se puede subir `min-consumidores`
@@ -714,6 +862,24 @@ ms-reportes **detenido** (si no, competirían por los mensajes):
 ```bash
 cd ms-reportes && mvn test -Dtest=MensajeriaBrokerIT -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
 ```
+
+`ConfirmacionManualBrokerIT` (uno en ms-reportes y otro en ms-areas) verifica la
+[confirmación manual y las DLQ por cola](#confirmación-manual-y-una-dlq-por-cola) con el broker real:
+ACK de lo que sale bien; un único NACK, sin reintentos, ante un error no recuperable; exactamente 3 intentos
+antes de la DLQ ante uno recuperable; que nada queda sin ack (al detener los consumidores, las colas de origen
+quedan en 0); y que un evento rechazado por dos suscriptores termina en la DLQ de **cada uno** y en ninguna otra.
+Con los servicios detenidos y un broker **limpio** (ver la
+[migración](#-migración-borrar-las-colas-viejas-antes-de-arrancar)):
+
+```bash
+cd ms-reportes && mvn test -Dtest=ConfirmacionManualBrokerIT -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+cd ms-areas    && mvn test -Dtest=ConfirmacionManualBrokerIT -Drabbit.it=true -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+Para no tocar el broker de desarrollo se puede apuntar a otro con `RABBITMQ_URL`, p. ej. un contenedor
+descartable con las mismas políticas (`rabbitmq/definitions.json`):
+`docker run -d --name rabbit-it -p 25672:5672 -v <ruta>/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-areasverdes.conf:ro -v <ruta>/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro rabbitmq:4.2-management`
+y `RABBITMQ_URL=amqp://guest:guest@localhost:25672/ mvn test -Dtest=… -Drabbit.it=true`.
 
 ## Publish/Subscribe
 
@@ -747,8 +913,9 @@ binding, sin tocar ms-reportes.
        el pendiente; resuelto →        reporte #id en <área>"         reporte #id"
        lo quita (idempotente)
 
-   Las 3 colas: durables, x-dead-letter-exchange = areas.mantenimiento.dlx,
-   x-dead-letter-routing-key = mantenimiento.dead → misma DLQ y mismo panel de Mensajería.
+   Las 3 colas: durables, x-dead-letter-exchange = areas.mantenimiento.dlx y
+   x-dead-letter-routing-key = "<cola>.dlq" → cada una a SU DLQ (cuadrilla.poda.queue.dlq,
+   auditoria.reportes.queue.dlq, areas.reportes.queue.dlq), todas visibles en el panel de Mensajería.
 ```
 
 ### Tabla de bindings
@@ -816,7 +983,8 @@ tabla `reporte_pendiente` (`reporteId` **único** + `areaVerdeId`, entidad `Repo
   calculado al leer. Se expone en `GET /api/areas-verdes` (solo lectura) y el Panel Admin lo muestra
   en la columna **Pendientes**. Como no es una columna, ningún `save()` del área puede pisarlo.
 - Log cuando cambia: `[PUB/SUB] areas.reportes.queue: área #1 ahora tiene 3 reportes pendientes`.
-- Si el área no existe, el evento se rechaza sin reencolar y termina en la DLQ del panel.
+- Si el área no existe (o el evento viene incompleto), el listener hace `basicNack(requeue=false)` de
+  inmediato y el evento termina en `areas.reportes.queue.dlq`.
 - El conteo arranca vacío: los reportes de `data.sql` de ms-reportes no generaron eventos, así que
   solo cuentan los creados mientras ms-areas está suscripto.
 
@@ -842,8 +1010,8 @@ y la cuadrilla solo registran.)
   consumidores. `areas.reportes.queue` muestra 0 consumidores si ms-areas está apagado.
 - Están incluidas en el pattern de la política `retencion-trabajo` (24 h / 10000 mensajes). Si el
   broker ya estaba levantado, ver [Aplicar un cambio de política sin recrear el contenedor](#aplicar-un-cambio-de-política-sin-recrear-el-contenedor).
-- Lo que falla en un suscriptor termina en `areas.mantenimiento.dlq` y se reprocesa desde el
-  panel: el reproceso vuelve a la cola de `x-death`, así que **solo** reintenta el suscriptor
+- Lo que falla en un suscriptor termina en la DLQ de su cola (`cuadrilla.poda.queue.dlq`,
+  `auditoria.reportes.queue.dlq`, `areas.reportes.queue.dlq`) y se reprocesa desde el panel: el reproceso vuelve a la cola de `x-death`, así que **solo** reintenta el suscriptor
   que falló (los demás no reciben el evento dos veces).
 
 ### Guion de demo
@@ -1130,7 +1298,7 @@ Requisitos: ms-areas, ms-reportes y el frontend **con este código**, sesión de
 
 1. **Broker caído → nada se pierde.**
    ```bash
-   docker compose stop rabbitmq
+   docker compose stop rabbit1 rabbit2
    ```
    Programá un mantenimiento desde el Panel Admin.
    - Se guarda **sin error** (el usuario no se entera de que el broker está caído).
@@ -1141,7 +1309,7 @@ Requisitos: ms-areas, ms-reportes y el frontend **con este código**, sesión de
      eventos pendientes hace más de 1 minuto`.
 2. **Broker de vuelta → se envía solo.**
    ```bash
-   docker compose start rabbitmq
+   docker compose start rabbit1 rabbit2
    ```
    En segundos (ciclo de 2 s, una vez que el broker acepta conexiones):
    - ms-areas: `[OUTBOX] Conexión con el broker restablecida`, `[CONFIRM] Broker confirmó
@@ -1250,10 +1418,16 @@ eliminar** por esta API (tampoco los bindings de sus colas). La lista vive en
 [`application.yml`](ms-rabbit-admin/src/main/resources/application.yml) bajo
 `rabbit-admin.protegidos` (nombres exactos, sin comodines; ningún nombre está en el código):
 
-- `areas.mantenimiento.exchange`, `areas.mantenimiento.dlx`, `areas.mantenimiento.dlq`
+- `areas.mantenimiento.exchange`, `areas.mantenimiento.dlx`
 - `reportes.mantenimiento.queue`, `notificaciones.completado.queue`
 - `reportes.events`, `cuadrilla.poda.queue`, `auditoria.reportes.queue`, `areas.reportes.queue`
 - `areas.rpc.exchange`, `areas.consulta.queue`
+- **una DLQ por cola de trabajo**: `reportes.mantenimiento.queue.dlq`, `notificaciones.completado.queue.dlq`,
+  `cuadrilla.poda.queue.dlq`, `auditoria.reportes.queue.dlq`, `areas.reportes.queue.dlq`
+  (ver [Confirmación manual y una DLQ por cola](#confirmación-manual-y-una-dlq-por-cola))
+
+La antigua DLQ única `areas.mantenimiento.dlq` ya no es parte de la topología, por eso **dejó de estar
+protegida**: si quedó en un broker viejo, esta API puede eliminarla.
 
 Se pueden **consultar** (`protegida: true` en el GET) y se les puede **agregar** bindings desde
 una cola propia, p. ej. suscribir `demo.cola` a `reportes.events`; lo que no se puede es borrarlos
@@ -1295,9 +1469,16 @@ servicios; en PowerShell usá `curl.exe` y `$env:TOKEN`).
 ```bash
 BASE=http://localhost:8083/api/admin
 
-# Cola quorum con dead letter, TTL de 60 s y máximo de 1000 mensajes → 201
+# Misma convención que el sistema: UNA DLQ por cola ("<cola>.dlq") enlazada al DLX con su nombre como routing key.
+# Primero la DLQ de la demo y su binding al DLX (agregar un binding a un exchange protegido sí se puede) → 201
 curl -i -X POST $BASE/queues -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"demo.cola","type":"quorum","deadLetterExchange":"areas.mantenimiento.dlx","deadLetterRoutingKey":"mantenimiento.dead","ttlMs":60000,"maxLength":1000}'
+  -d '{"name":"demo.cola.dlq"}'
+curl -i -X POST $BASE/bindings -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"queue":"demo.cola.dlq","exchange":"areas.mantenimiento.dlx","routingKey":"demo.cola.dlq"}'
+
+# Cola quorum con dead letter hacia esa DLQ, TTL de 60 s y máximo de 1000 mensajes → 201
+curl -i -X POST $BASE/queues -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"demo.cola","type":"quorum","deadLetterExchange":"areas.mantenimiento.dlx","deadLetterRoutingKey":"demo.cola.dlq","ttlMs":60000,"maxLength":1000}'
 
 # Exchange topic → 201
 curl -i -X POST $BASE/exchanges -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -1314,8 +1495,10 @@ curl -s "$BASE/bindings?queue=demo.cola" -H "Authorization: Bearer $TOKEN" # bin
 curl -i -X DELETE "$BASE/bindings?queue=demo.cola&exchange=demo.eventos&routingKey=demo.%23" -H "Authorization: Bearer $TOKEN"
 curl -i -X DELETE "$BASE/queues/demo.cola?ifEmpty=true" -H "Authorization: Bearer $TOKEN"
 curl -i -X DELETE $BASE/exchanges/demo.eventos -H "Authorization: Bearer $TOKEN"
+curl -i -X DELETE "$BASE/bindings?queue=demo.cola.dlq&exchange=areas.mantenimiento.dlx&routingKey=demo.cola.dlq" -H "Authorization: Bearer $TOKEN"
+curl -i -X DELETE $BASE/queues/demo.cola.dlq -H "Authorization: Bearer $TOKEN"
 
-# Recurso protegido → 409
+# Recurso protegido → 409 (también lo son las DLQ del sistema, p. ej. reportes.mantenimiento.queue.dlq)
 curl -i -X DELETE $BASE/queues/reportes.mantenimiento.queue -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -2001,8 +2184,8 @@ Flujo: **Frontend (Angular estático)** → **API Gateway** (valida/enruta) →
 ## Tests
 
 ```bash
-cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores + DLQ + monitor + Pub/Sub + cliente RPC + outbox
-cd ms-areas    && mvn test   # JUnit: mantenimientos + outbox/relay/confirms + suscriptor Pub/Sub + servidor RPC
+cd ms-reportes && mvn test   # JUnit: 401/403/200 + reportes + consumidores (ACK manual) + DLQ por cola + monitor + Pub/Sub + cliente RPC + outbox
+cd ms-areas    && mvn test   # JUnit: mantenimientos + outbox/relay/confirms + suscriptor Pub/Sub (ACK manual) + servidor RPC
 cd ms-metricas    && mvn test   # JUnit: seguridad, contrato de eventos, métricas, simulador, Kafka embebido
 cd ms-kafka-admin && mvn test   # JUnit: seguridad, API (400/404/409/503), reglas de configs, contrato de plataforma
 cd frontend    && npm test   # Karma/Jasmine
